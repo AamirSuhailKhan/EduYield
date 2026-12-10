@@ -1,0 +1,108 @@
+
+> react-example@0.0.0 test
+> node --experimental-strip-types --test src/utils/*.test.ts
+
+TAP version 13
+# (node:2577) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: money: exact paise and no overpayment or negative payment
+ok 1 - money: exact paise and no overpayment or negative payment
+  ---
+  duration_ms: 5.999261
+  type: 'test'
+  ...
+# Subtest: payments preserve a sensitive hold
+ok 2 - payments preserve a sensitive hold
+  ---
+  duration_ms: 0.321304
+  type: 'test'
+  ...
+# Subtest: invalid opening fee balances rejected
+ok 3 - invalid opening fee balances rejected
+  ---
+  duration_ms: 19.245474
+  type: 'test'
+  ...
+# Subtest: India time/date across UTC midnight and quiet hour boundary
+ok 4 - India time/date across UTC midnight and quiet hour boundary
+  ---
+  duration_ms: 1.164896
+  type: 'test'
+  ...
+# Subtest: lead task has a real five-minute deadline and stable ID
+ok 5 - lead task has a real five-minute deadline and stable ID
+  ---
+  duration_ms: 0.447764
+  type: 'test'
+  ...
+# Subtest: CSV quoted commas, newlines, BOM, escaped quotes and normalized duplicates
+ok 6 - CSV quoted commas, newlines, BOM, escaped quotes and normalized duplicates
+  ---
+  duration_ms: 0.741628
+  type: 'test'
+  ...
+# Subtest: CSV invalid shape or unsafe headers fail rather than silently inventing records
+ok 7 - CSV invalid shape or unsafe headers fail rather than silently inventing records
+  ---
+  duration_ms: 0.386312
+  type: 'test'
+  ...
+# Subtest: a fully paid CSV does not fabricate recoverable value
+ok 8 - a fully paid CSV does not fabricate recoverable value
+  ---
+  duration_ms: 0.140141
+  type: 'test'
+  ...
+# Subtest: fee import does not silently discard siblings or separate due dates
+ok 9 - fee import does not silently discard siblings or separate due dates
+  ---
+  duration_ms: 0.481546
+  type: 'test'
+  ...
+# (node:2578) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: formatINR formats standard and compact Indian currency accurately
+ok 10 - formatINR formats standard and compact Indian currency accurately
+  ---
+  duration_ms: 17.33191
+  type: 'test'
+  ...
+# Subtest: evaluateLeadSla detects Met, Warning, and Breached 5-minute SLA states
+ok 11 - evaluateLeadSla detects Met, Warning, and Breached 5-minute SLA states
+  ---
+  duration_ms: 0.240633
+  type: 'test'
+  ...
+# Subtest: classifyAgeingBucket and computeFeeDue handle concessions and buckets
+ok 12 - classifyAgeingBucket and computeFeeDue handle concessions and buckets
+  ---
+  duration_ms: 0.214874
+  type: 'test'
+  ...
+# Subtest: canContactParent enforces quiet hours (9PM-8AM), sensitive hold, and 1/day cap
+ok 13 - canContactParent enforces quiet hours (9PM-8AM), sensitive hold, and 1/day cap
+  ---
+  duration_ms: 0.235805
+  type: 'test'
+  ...
+# Subtest: computeAdmissionsMetrics and computeFeeMetrics compute accurate desk KPIs
+ok 14 - computeAdmissionsMetrics and computeFeeMetrics compute accurate desk KPIs
+  ---
+  duration_ms: 0.477679
+  type: 'test'
+  ...
+# Subtest: parseAndDedupeCsv filters duplicate phone numbers and estimates leakage
+ok 15 - parseAndDedupeCsv filters duplicate phone numbers and estimates leakage
+  ---
+  duration_ms: 1.153289
+  type: 'test'
+  ...
+1..15
+# tests 15
+# suites 0
+# pass 15
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 203.525065

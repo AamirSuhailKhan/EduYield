@@ -1,0 +1,4 @@
+TypeScript 5.8.3 transpile-only inspection
+Files checked: 21
+Syntax diagnostics: 0
+

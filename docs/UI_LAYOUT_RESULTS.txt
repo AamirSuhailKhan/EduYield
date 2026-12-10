@@ -1,0 +1,21 @@
+1440 landing {'document': 1440, 'viewport': 1440, 'head': 'More admissions.\nHealthier cash flow.', 'overflow': []}
+1440 overview {'document': 1440, 'viewport': 1440, 'head': 'Apex NEET & JEE Academy', 'overflow': []}
+1440 admissions {'document': 1440, 'viewport': 1440, 'head': 'Admissions Recovery Desk', 'overflow': []}
+1440 fees {'document': 1440, 'viewport': 1440, 'head': 'Fee Collection Desk', 'overflow': []}
+1440 tasks {'document': 1440, 'viewport': 1440, 'head': 'Operator Task Queue', 'overflow': []}
+1440 playbooks {'document': 1440, 'viewport': 1440, 'head': 'Playbooks, Templates & AI Copilot', 'overflow': []}
+1440 audit {'document': 1440, 'viewport': 1440, 'head': 'Data Import & Compliance Readiness', 'overflow': []}
+390 landing {'document': 390, 'viewport': 390, 'head': 'More admissions.\nHealthier cash flow.', 'overflow': []}
+390 overview {'document': 390, 'viewport': 390, 'head': 'Apex NEET & JEE Academy', 'overflow': []}
+390 admissions {'document': 390, 'viewport': 390, 'head': 'Admissions Recovery Desk', 'overflow': []}
+390 fees {'document': 390, 'viewport': 390, 'head': 'Fee Collection Desk', 'overflow': []}
+390 tasks {'document': 390, 'viewport': 390, 'head': 'Operator Task Queue', 'overflow': []}
+390 playbooks {'document': 390, 'viewport': 390, 'head': 'Playbooks, Templates & AI Copilot', 'overflow': []}
+390 audit {'document': 390, 'viewport': 390, 'head': 'Data Import & Compliance Readiness', 'overflow': []}
+320 landing {'document': 320, 'viewport': 320, 'head': 'More admissions.\nHealthier cash flow.', 'overflow': []}
+320 overview {'document': 320, 'viewport': 320, 'head': 'Apex NEET & JEE Academy', 'overflow': []}
+320 admissions {'document': 320, 'viewport': 320, 'head': 'Admissions Recovery Desk', 'overflow': []}
+320 fees {'document': 320, 'viewport': 320, 'head': 'Fee Collection Desk', 'overflow': []}
+320 tasks {'document': 320, 'viewport': 320, 'head': 'Operator Task Queue', 'overflow': []}
+320 playbooks {'document': 320, 'viewport': 320, 'head': 'Playbooks, Templates & AI Copilot', 'overflow': []}
+320 audit {'document': 320, 'viewport': 320, 'head': 'Data Import & Compliance Readiness', 'overflow': []}

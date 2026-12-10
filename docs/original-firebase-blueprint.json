@@ -1,0 +1,179 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated operator or institute owner profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["Owner", "Principal", "Counsellor", "Caller", "Accountant"], "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Institute": {
+      "title": "Institute",
+      "description": "Multi-tenant school or coaching institute workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "segment": { "type": "string", "enum": ["Coaching", "School", "Preschool", "Skill Institute"], "maxLength": 32 },
+        "deskMode": { "type": "string", "enum": ["admissions", "fees", "both"], "maxLength": 20 },
+        "monthlyAdSpend": { "type": "number" },
+        "avgAdmissionValue": { "type": "number" },
+        "activeStudents": { "type": "integer" },
+        "retainerFee": { "type": "number" },
+        "performanceRate": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "city", "segment", "deskMode", "monthlyAdSpend", "avgAdmissionValue", "activeStudents", "retainerFee", "performanceRate", "createdAt", "updatedAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Admissions Recovery Desk lead record with SLA tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "courseInterest": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "source": { "type": "string", "enum": ["Meta Ads", "Google Ads", "Walk-in QR", "Missed Call", "Referral", "Scholarship Test"], "maxLength": 40 },
+        "campaign": { "type": "string", "maxLength": 120 },
+        "stage": { "type": "string", "enum": ["New", "Contacted", "Demo Booked", "Demo Attended", "Fee Discussion", "Admitted", "Lost", "Nurture"], "maxLength": 32 },
+        "temperature": { "type": "string", "enum": ["Hot", "Warm", "Cold"], "maxLength": 16 },
+        "decisionMaker": { "type": "string", "enum": ["Parent", "Student", "Both"], "maxLength": 16 },
+        "assignedTo": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "firstContactedAt": { "type": "string", "maxLength": 40 },
+        "responseMinutes": { "type": "number" },
+        "demoSlot": { "type": "string", "maxLength": 80 },
+        "feeValue": { "type": "number" },
+        "lostReason": { "type": "string", "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "enum": ["English", "Hindi", "Hinglish"], "maxLength": 20 },
+        "lastNote": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "instituteId", "studentName", "guardianName", "phone", "courseInterest", "source", "campaign", "stage", "temperature", "decisionMaker", "assignedTo", "feeValue", "preferredLanguage", "lastNote", "createdAt", "updatedAt"]
+    },
+    "FeeAccount": {
+      "title": "FeeAccount",
+      "description": "Fee Collection Desk student fee ledger, reconciliation, hold flag, and promise-to-pay state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 24 },
+        "classBatch": { "type": "string", "maxLength": 80 },
+        "termLabel": { "type": "string", "maxLength": 60 },
+        "totalFee": { "type": "number" },
+        "concessionAmount": { "type": "number" },
+        "concessionReason": { "type": "string", "maxLength": 160 },
+        "concessionApprover": { "type": "string", "maxLength": 80 },
+        "paidAmount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "daysOverdue": { "type": "integer" },
+        "paymentMode": { "type": "string", "enum": ["UPI", "Razorpay Link", "UPI AutoPay", "Bank Transfer", "Cheque", "Cash"], "maxLength": 32 },
+        "reconciliationStatus": { "type": "string", "enum": ["Matched", "Pending", "Mismatch"], "maxLength": 20 },
+        "autoPayEnrolled": { "type": "boolean" },
+        "holdSensitive": { "type": "boolean" },
+        "holdReason": { "type": "string", "maxLength": 240 },
+        "promiseStatus": { "type": "string", "enum": ["None", "Active", "Kept", "Missed"], "maxLength": 20 },
+        "promiseDate": { "type": "string", "maxLength": 20 },
+        "promiseAmount": { "type": "number" },
+        "preferredLanguage": { "type": "string", "enum": ["English", "Hindi", "Hinglish"], "maxLength": 20 },
+        "cadenceStage": { "type": "string", "maxLength": 24 },
+        "lastOutboundAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "instituteId", "studentName", "guardianName", "phone", "classBatch", "termLabel", "totalFee", "concessionAmount", "paidAmount", "dueDate", "daysOverdue", "paymentMode", "reconciliationStatus", "autoPayEnrolled", "holdSensitive", "promiseStatus", "preferredLanguage", "cadenceStage", "createdAt", "updatedAt"]
+    },
+    "OperatorTask": {
+      "title": "OperatorTask",
+      "description": "Prioritized call or WhatsApp follow-up task in the operator SLA queue.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "desk": { "type": "string", "enum": ["admissions", "fees"], "maxLength": 20 },
+        "entityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "channel": { "type": "string", "enum": ["Call", "WhatsApp", "SMS", "Principal Review"], "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 200 },
+        "assignee": { "type": "string", "maxLength": 80 },
+        "dueAt": { "type": "string", "maxLength": 40 },
+        "slaMinutes": { "type": "integer" },
+        "elapsedMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["Pending", "Completed", "Escalated"], "maxLength": 20 },
+        "priority": { "type": "string", "enum": ["Urgent", "High", "Normal"], "maxLength": 16 },
+        "outcome": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "preferredLanguage": { "type": "string", "enum": ["English", "Hindi", "Hinglish"], "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "instituteId", "desk", "entityId", "contactName", "studentName", "phone", "channel", "title", "assignee", "dueAt", "slaMinutes", "elapsedMinutes", "status", "priority", "notes", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "TimelineInteraction": {
+      "title": "TimelineInteraction",
+      "description": "Immutable audit trail event for student/parent outreach and payments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instituteId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": { "type": "string", "enum": ["lead", "fee"], "maxLength": 16 },
+        "channel": { "type": "string", "enum": ["Call", "WhatsApp", "SMS", "Payment", "Audit", "Escalation"], "maxLength": 24 },
+        "actor": { "type": "string", "maxLength": 80 },
+        "outcome": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 800 },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "instituteId", "entityId", "entityType", "channel", "actor", "outcome", "summary", "timestamp", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private operator profile isolated to the authenticated owner."
+    },
+    "/institutes/{instituteId}": {
+      "schema": { "$ref": "#/entities/Institute" },
+      "description": "Tenant institute workspace owned by the signed-in operator/founder."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Admissions Recovery Desk leads linked to a valid institute."
+    },
+    "/feeAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/FeeAccount" },
+      "description": "Fee Collection Desk accounts linked to a valid institute."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/OperatorTask" },
+      "description": "Operator SLA task queue items linked to a valid institute."
+    },
+    "/interactions/{interactionId}": {
+      "schema": { "$ref": "#/entities/TimelineInteraction" },
+      "description": "Append-only student/parent timeline and compliance audit log."
+    }
+  }
+}

@@ -1,0 +1,242 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  formatINR,
+  evaluateLeadSla,
+  classifyAgeingBucket,
+  computeFeeDue,
+  canContactParent,
+  computeAdmissionsMetrics,
+  computeFeeMetrics,
+  buildDailyFounderDigest,
+  parseAndDedupeCsv,
+  type LeadRecord,
+  type FeeAccountRecord,
+  type Institute,
+} from './revenueLogic.ts';
+
+test('formatINR formats standard and compact Indian currency accurately', () => {
+  assert.equal(formatINR(45000), '₹45,000');
+  assert.equal(formatINR(1440000, true), '₹14.40L');
+  assert.equal(formatINR(30000000, true), '₹3.00 Cr');
+  assert.equal(formatINR(75000, true), '₹75.0k');
+});
+
+test('evaluateLeadSla detects Met, Warning, and Breached 5-minute SLA states', () => {
+  const now = new Date('2026-12-10T10:10:00Z');
+
+  const met = evaluateLeadSla(
+    {
+      createdAt: '2026-12-10T10:00:00Z',
+      firstContactedAt: '2026-12-10T10:03:00Z',
+      responseMinutes: 3,
+    },
+    now,
+  );
+  assert.equal(met.status, 'Met');
+
+  const warning = evaluateLeadSla(
+    {
+      createdAt: '2026-12-10T10:06:00Z',
+      firstContactedAt: null,
+      responseMinutes: null,
+    },
+    now,
+  );
+  assert.equal(warning.status, 'Warning');
+
+  const breached = evaluateLeadSla(
+    {
+      createdAt: '2026-12-10T09:50:00Z',
+      firstContactedAt: null,
+      responseMinutes: null,
+    },
+    now,
+  );
+  assert.equal(breached.status, 'Breached');
+  assert.equal(breached.minutes, 20);
+});
+
+test('classifyAgeingBucket and computeFeeDue handle concessions and buckets', () => {
+  const due = computeFeeDue({ totalFee: 60000, concessionAmount: 5000, paidAmount: 35000 });
+  assert.equal(due, 20000);
+  assert.equal(classifyAgeingBucket(0, due), 'Current');
+  assert.equal(classifyAgeingBucket(10, due), '1-15 Days');
+  assert.equal(classifyAgeingBucket(22, due), '16-30 Days');
+  assert.equal(classifyAgeingBucket(45, due), '31-60 Days');
+  assert.equal(classifyAgeingBucket(72, due), '60+ Days');
+  assert.equal(classifyAgeingBucket(45, 0), 'Current');
+});
+
+test('canContactParent enforces quiet hours (9PM-8AM), sensitive hold, and 1/day cap', () => {
+  assert.equal(
+    canContactParent({ holdSensitive: false, localHour: 11, outboundCountTodayOnChannel: 0 }).allowed,
+    true,
+  );
+
+  const quietBlock = canContactParent({ holdSensitive: false, localHour: 21, outboundCountTodayOnChannel: 0 });
+  assert.equal(quietBlock.allowed, false);
+  assert.ok(quietBlock.reasons.some((r) => r.includes('Quiet hours')));
+
+  const holdBlock = canContactParent({ holdSensitive: true, localHour: 14, outboundCountTodayOnChannel: 0 });
+  assert.equal(holdBlock.allowed, false);
+  assert.ok(holdBlock.reasons.some((r) => r.includes('Hold')));
+
+  const capBlock = canContactParent({ holdSensitive: false, localHour: 14, outboundCountTodayOnChannel: 1 });
+  assert.equal(capBlock.allowed, false);
+  assert.ok(capBlock.reasons.some((r) => r.includes('Daily frequency cap')));
+});
+
+test('computeAdmissionsMetrics and computeFeeMetrics compute accurate desk KPIs', () => {
+  const sampleLeads: LeadRecord[] = [
+    {
+      id: 'l1',
+      instituteId: 'inst-1',
+      studentName: 'Rohan',
+      guardianName: 'Rajesh',
+      phone: '9876543210',
+      courseInterest: 'NEET 2027',
+      source: 'Meta Ads',
+      campaign: 'NEET Spring',
+      stage: 'Admitted',
+      temperature: 'Hot',
+      decisionMaker: 'Parent',
+      assignedTo: 'Priya',
+      createdAt: '2026-12-10T09:00:00Z',
+      firstContactedAt: '2026-12-10T09:03:00Z',
+      responseMinutes: 3,
+      demoSlot: 'Sat 11 AM',
+      feeValue: 60000,
+      lostReason: null,
+      preferredLanguage: 'Hindi',
+      lastNote: 'Paid deposit',
+    },
+    {
+      id: 'l2',
+      instituteId: 'inst-1',
+      studentName: 'Meera',
+      guardianName: 'Sunita',
+      phone: '9876543211',
+      courseInterest: 'JEE Main',
+      source: 'Google Ads',
+      campaign: 'JEE Kota',
+      stage: 'Demo Booked',
+      temperature: 'Warm',
+      decisionMaker: 'Parent',
+      assignedTo: 'Priya',
+      createdAt: '2026-12-10T09:00:00Z',
+      firstContactedAt: '2026-12-10T09:09:00Z',
+      responseMinutes: 9,
+      demoSlot: 'Sun 4 PM',
+      feeValue: 60000,
+      lostReason: null,
+      preferredLanguage: 'English',
+      lastNote: 'Confirmed demo',
+    },
+  ];
+
+  const adm = computeAdmissionsMetrics(sampleLeads, 60000);
+  assert.equal(adm.totalLeads, 2);
+  assert.equal(adm.admissionsCount, 1);
+  assert.equal(adm.conversionRate, 50);
+  assert.equal(adm.slaComplianceRate, 50);
+  assert.equal(adm.avgResponseMinutes, 6);
+  assert.equal(adm.costPerAdmission, 60000);
+
+  const sampleFees: FeeAccountRecord[] = [
+    {
+      id: 'f1',
+      instituteId: 'inst-1',
+      studentName: 'Ananya',
+      guardianName: 'Vikram',
+      phone: '9876500001',
+      classBatch: 'Class 10-A',
+      termLabel: 'Term 3',
+      totalFee: 50000,
+      concessionAmount: 0,
+      concessionReason: null,
+      concessionApprover: null,
+      paidAmount: 50000,
+      dueDate: '2026-12-01',
+      daysOverdue: 0,
+      paymentMode: 'UPI AutoPay',
+      reconciliationStatus: 'Matched',
+      autoPayEnrolled: true,
+      holdSensitive: false,
+      holdReason: null,
+      promiseStatus: 'Kept',
+      promiseDate: '2026-11-30',
+      promiseAmount: 50000,
+      preferredLanguage: 'English',
+      cadenceStage: 'Settled',
+      lastOutboundAt: null,
+    },
+    {
+      id: 'f2',
+      instituteId: 'inst-1',
+      studentName: 'Kabir',
+      guardianName: 'Deepak',
+      phone: '9876500002',
+      classBatch: 'Class 10-B',
+      termLabel: 'Term 3',
+      totalFee: 50000,
+      concessionAmount: 5000,
+      concessionReason: 'Sibling Discount',
+      concessionApprover: 'Principal',
+      paidAmount: 20000,
+      dueDate: '2026-11-20',
+      daysOverdue: 20,
+      paymentMode: 'UPI',
+      reconciliationStatus: 'Mismatch',
+      autoPayEnrolled: false,
+      holdSensitive: true,
+      holdReason: 'Medical emergency in family',
+      promiseStatus: 'Missed',
+      promiseDate: '2026-11-25',
+      promiseAmount: 25000,
+      preferredLanguage: 'Hindi',
+      cadenceStage: 'T+15',
+      lastOutboundAt: null,
+    },
+  ];
+
+  const fees = computeFeeMetrics(sampleFees);
+  assert.equal(fees.netCollectible, 95000);
+  assert.equal(fees.totalCollected, 70000);
+  assert.equal(fees.totalOutstanding, 25000);
+  assert.equal(fees.overdueAccounts, 1);
+  assert.equal(fees.sensitiveHoldCount, 1);
+  assert.equal(fees.mismatchedPayments, 1);
+  assert.equal(fees.promiseKeptRate, 50);
+  assert.equal(fees.ageingBuckets['16-30 Days'].amount, 25000);
+
+  const inst: Institute = {
+    id: 'inst-1',
+    name: 'Apex Academy',
+    city: 'Pune',
+    segment: 'Coaching',
+    deskMode: 'both',
+    monthlyAdSpend: 60000,
+    avgAdmissionValue: 60000,
+    activeStudents: 400,
+    retainerFee: 75000,
+    performanceRate: 0.04,
+  };
+  const digest = buildDailyFounderDigest(inst, adm, fees);
+  assert.ok(digest.includes('Apex Academy'));
+  assert.ok(digest.includes('1 admitted'));
+});
+
+test('parseAndDedupeCsv filters duplicate phone numbers and estimates leakage', () => {
+  const csv = [
+    'student,guardian,phone,course,due',
+    'Aarav,Ramesh,9876543210,NEET,15000',
+    'Diya,Kavita,9988776655,JEE,25000',
+    'Aarav Dup,Ramesh,+91 9876543210,NEET,15000',
+  ].join('\n');
+
+  const res = parseAndDedupeCsv(csv, ['919876543210'], 60000);
+  assert.equal(res.importedCount, 1);
+  assert.equal(res.duplicateCount, 2);
+  assert.equal(res.estimatedLeakageValue, 25000);
+});

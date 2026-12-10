@@ -1,0 +1,6 @@
+{
+  "name": "EduYield",
+  "description": "Outsourced Revenue Desk for Schools & Coaching Institutes combining Admissions Lead Recovery and Polite Fee Collection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

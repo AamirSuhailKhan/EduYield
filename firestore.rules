@@ -1,0 +1,439 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return false; // Owner-only pilot. No hard-coded superuser.
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function ownsInstitute(instituteId) {
+      return isValidId(instituteId)
+        && exists(/databases/$(database)/documents/institutes/$(instituteId))
+        && get(/databases/$(database)/documents/institutes/$(instituteId)).data.ownerId == request.auth.uid;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= 0);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role == 'Owner'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstitute(data, instituteId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'city', 'segment', 'deskMode',
+          'monthlyAdSpend', 'avgAdmissionValue', 'activeStudents',
+          'retainerFee', 'performanceRate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'city', 'segment', 'deskMode',
+          'monthlyAdSpend', 'avgAdmissionValue', 'activeStudents',
+          'retainerFee', 'performanceRate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == instituteId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.segment in ['Coaching', 'School', 'Preschool', 'Skill Institute']
+        && data.deskMode in ['admissions', 'fees', 'both']
+        && data.monthlyAdSpend is number && data.monthlyAdSpend >= 0 && data.monthlyAdSpend <= 100000000
+        && data.avgAdmissionValue is number && data.avgAdmissionValue >= 0 && data.avgAdmissionValue <= 10000000
+        && data.activeStudents is int && data.activeStudents >= 0 && data.activeStudents <= 200000
+        && data.retainerFee is number && data.retainerFee >= 0 && data.retainerFee <= 10000000
+        && data.performanceRate is number && data.performanceRate >= 0 && data.performanceRate <= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLead(data, leadId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'instituteId', 'studentName', 'guardianName',
+          'phone', 'courseInterest', 'source', 'campaign', 'stage',
+          'temperature', 'decisionMaker', 'assignedTo', 'feeValue',
+          'preferredLanguage', 'lastNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'instituteId', 'studentName', 'guardianName',
+          'phone', 'courseInterest', 'source', 'campaign', 'stage',
+          'temperature', 'decisionMaker', 'assignedTo', 'firstContactedAt',
+          'responseMinutes', 'demoSlot', 'feeValue', 'lostReason',
+          'preferredLanguage', 'lastNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == leadId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.instituteId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.guardianName is string && data.guardianName.size() >= 1 && data.guardianName.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.courseInterest is string && data.courseInterest.size() >= 1 && data.courseInterest.size() <= 100
+        && data.source in ['Meta Ads', 'Google Ads', 'Walk-in QR', 'Missed Call', 'Referral', 'Scholarship Test']
+        && data.campaign is string && data.campaign.size() <= 120
+        && data.stage in ['New', 'Contacted', 'Demo Booked', 'Demo Attended', 'Fee Discussion', 'Admitted', 'Lost', 'Nurture']
+        && data.temperature in ['Hot', 'Warm', 'Cold']
+        && data.decisionMaker in ['Parent', 'Student', 'Both']
+        && data.assignedTo is string && data.assignedTo.size() <= 80
+        && isOptionalString(data, 'firstContactedAt', 40)
+        && isOptionalNumber(data, 'responseMinutes')
+        && isOptionalString(data, 'demoSlot', 80)
+        && data.feeValue is number && data.feeValue >= 0 && data.feeValue <= 10000000
+        && isOptionalString(data, 'lostReason', 120)
+        && data.preferredLanguage in ['English', 'Hindi', 'Hinglish']
+        && data.lastNote is string && data.lastNote.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeeAccount(data, accountId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'instituteId', 'studentName', 'guardianName',
+          'phone', 'classBatch', 'termLabel', 'totalFee', 'concessionAmount',
+          'paidAmount', 'dueDate', 'daysOverdue', 'paymentMode',
+          'reconciliationStatus', 'autoPayEnrolled', 'holdSensitive',
+          'promiseStatus', 'preferredLanguage', 'cadenceStage',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'instituteId', 'studentName', 'guardianName',
+          'phone', 'classBatch', 'termLabel', 'totalFee', 'concessionAmount',
+          'concessionReason', 'concessionApprover', 'paidAmount', 'dueDate',
+          'daysOverdue', 'paymentMode', 'reconciliationStatus',
+          'autoPayEnrolled', 'holdSensitive', 'holdReason', 'promiseStatus',
+          'promiseDate', 'promiseAmount', 'preferredLanguage', 'cadenceStage',
+          'lastOutboundAt', 'lastPaymentId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == accountId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.instituteId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.guardianName is string && data.guardianName.size() >= 1 && data.guardianName.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.classBatch is string && data.classBatch.size() >= 1 && data.classBatch.size() <= 80
+        && data.termLabel is string && data.termLabel.size() >= 1 && data.termLabel.size() <= 60
+        && data.totalFee is number && data.totalFee >= 0 && data.totalFee <= 10000000
+        && data.concessionAmount is number && data.concessionAmount >= 0 && data.concessionAmount <= data.totalFee
+        && isOptionalString(data, 'concessionReason', 160)
+        && isOptionalString(data, 'concessionApprover', 80)
+        && data.paidAmount is number && data.paidAmount >= 0 && data.paidAmount <= data.totalFee - data.concessionAmount + 0.000001
+        && data.dueDate is string && data.dueDate.size() <= 20
+        && data.daysOverdue is int && data.daysOverdue >= 0 && data.daysOverdue <= 3650
+        && data.paymentMode in ['UPI', 'Razorpay Link', 'UPI AutoPay', 'Bank Transfer', 'Cheque', 'Cash']
+        && data.reconciliationStatus in ['Matched', 'Pending', 'Mismatch']
+        && data.autoPayEnrolled is bool
+        && data.holdSensitive is bool
+        && isOptionalString(data, 'holdReason', 240)
+        && data.promiseStatus in ['None', 'Active', 'Kept', 'Missed']
+        && isOptionalString(data, 'promiseDate', 20)
+        && isOptionalNumber(data, 'promiseAmount')
+        && data.preferredLanguage in ['English', 'Hindi', 'Hinglish']
+        && data.cadenceStage is string && data.cadenceStage.size() <= 24
+        && isOptionalString(data, 'lastOutboundAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, taskId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'instituteId', 'desk', 'entityId',
+          'contactName', 'studentName', 'phone', 'channel', 'title',
+          'assignee', 'dueAt', 'slaMinutes', 'elapsedMinutes',
+          'status', 'priority', 'notes', 'preferredLanguage',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'instituteId', 'desk', 'entityId',
+          'contactName', 'studentName', 'phone', 'channel', 'title',
+          'assignee', 'dueAt', 'slaMinutes', 'elapsedMinutes',
+          'status', 'priority', 'outcome', 'notes', 'preferredLanguage',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == taskId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.instituteId)
+        && data.desk in ['admissions', 'fees']
+        && isValidId(data.entityId)
+        && data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 120
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 24
+        && data.channel in ['Call', 'WhatsApp', 'SMS', 'Principal Review']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.assignee is string && data.assignee.size() >= 1 && data.assignee.size() <= 80
+        && data.dueAt is string && data.dueAt.size() <= 40
+        && data.slaMinutes is int && data.slaMinutes >= 1 && data.slaMinutes <= 43200
+        && data.elapsedMinutes is int && data.elapsedMinutes >= 0 && data.elapsedMinutes <= 100000
+        && data.status in ['Pending', 'Completed', 'Escalated']
+        && data.priority in ['Urgent', 'High', 'Normal']
+        && isOptionalString(data, 'outcome', 120)
+        && data.notes is string && data.notes.size() <= 600
+        && data.preferredLanguage in ['English', 'Hindi', 'Hinglish']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInteraction(data, interactionId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'instituteId', 'entityId', 'entityType',
+          'channel', 'actor', 'outcome', 'summary', 'timestamp', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'instituteId', 'entityId', 'entityType',
+          'channel', 'actor', 'outcome', 'summary', 'timestamp', 'createdAt'
+        ])
+        && isValidId(data.id) && data.id == interactionId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && isValidId(data.instituteId)
+        && isValidId(data.entityId)
+        && data.entityType in ['lead', 'fee']
+        && data.channel in ['Call', 'WhatsApp', 'SMS', 'Payment', 'Audit', 'Escalation']
+        && data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 80
+        && data.outcome is string && data.outcome.size() >= 1 && data.outcome.size() <= 120
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 800
+        && data.timestamp is string && data.timestamp.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Profiles (Strict PII Isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && (isOwner(userId) || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'email', 'updatedAt']);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 2. Institutes (Tenant Workspaces)
+    match /institutes/{instituteId} {
+      allow get: if isValidId(instituteId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(instituteId)
+        && isVerifiedUser()
+        && isValidInstitute(incoming(), instituteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(instituteId)
+        && isValidInstitute(incoming(), instituteId)
+        && isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'city', 'segment', 'deskMode', 'monthlyAdSpend',
+            'avgAdmissionValue', 'activeStudents', 'retainerFee',
+            'performanceRate', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    // 3. Leads (Admissions Recovery Desk)
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(leadId)
+        && isVerifiedUser()
+        && isValidLead(incoming(), leadId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsInstitute(incoming().instituteId);
+      allow update: if isValidId(leadId)
+        && isValidLead(incoming(), leadId)
+        && isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().instituteId == existing().instituteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            !(existing().stage in ['Admitted', 'Lost']) && (
+              // Action: Advance Pipeline Stage & SLA Contact
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'stage', 'temperature', 'firstContactedAt', 'responseMinutes',
+                'demoSlot', 'lostReason', 'lastNote', 'updatedAt'
+              ]) ||
+              // Action: Update Lead Assignment or Details
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedTo', 'decisionMaker', 'preferredLanguage', 'feeValue', 'lastNote', 'updatedAt'
+              ])
+            )
+          )
+        );
+      allow delete: if isValidId(leadId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 4. Fee Accounts (Fee Collection Desk)
+    match /feeAccounts/{accountId} {
+      allow get: if isValidId(accountId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(accountId)
+        && isVerifiedUser()
+        && isValidFeeAccount(incoming(), accountId)
+        && !('lastPaymentId' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsInstitute(incoming().instituteId);
+      allow update: if isValidId(accountId)
+        && isValidFeeAccount(incoming(), accountId)
+        && isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().instituteId == existing().instituteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          // Action: Record Payment & Reconciliation
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paidAmount', 'paymentMode', 'reconciliationStatus', 'daysOverdue', 'cadenceStage', 'promiseStatus', 'lastPaymentId', 'updatedAt'
+          ]) && validPaymentUpdate(accountId) ||
+          // Action: Toggle Hold / Sensitive Case
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'holdSensitive', 'holdReason', 'cadenceStage', 'updatedAt'
+          ]) ||
+          // Action: Log Promise-to-Pay or AutoPay or Outbound Nudge
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'promiseStatus', 'promiseDate', 'promiseAmount', 'autoPayEnrolled', 'cadenceStage', 'lastOutboundAt', 'updatedAt'
+          ]) ||
+          // Action: Approve Concession / Waiver
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'concessionAmount', 'concessionReason', 'concessionApprover', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    // Payment receipt must be created in the same transaction as a fee balance increase.
+    function validPaymentUpdate(accountId) {
+      let pid = incoming().lastPaymentId;
+      let instId = existing().instituteId;
+      let receipt = /databases/$(database)/documents/institutes/$(instId)/payments/$(pid);
+      return isValidId(pid) && !exists(receipt)
+        && getAfter(receipt).data.accountId == accountId
+        && getAfter(receipt).data.ownerId == request.auth.uid
+        && getAfter(receipt).data.mode == incoming().paymentMode
+        && incoming().reconciliationStatus == 'Pending'
+        && incoming().paidAmount > existing().paidAmount
+        && incoming().paidAmount - existing().paidAmount - getAfter(receipt).data.amount < 0.000001
+        && incoming().paidAmount - existing().paidAmount - getAfter(receipt).data.amount > -0.000001;
+    }
+    match /institutes/{instituteId}/payments/{paymentId} {
+      allow get, list: if isVerifiedUser() && ownsInstitute(instituteId);
+      allow create: if isVerifiedUser() && ownsInstitute(instituteId)
+        && isValidId(paymentId)
+        && incoming().keys().hasOnly(['id','ownerId','instituteId','accountId','amount','mode','reference','source','createdAt'])
+        && incoming().id == paymentId && incoming().ownerId == request.auth.uid
+        && incoming().instituteId == instituteId && isValidId(incoming().accountId)
+        && incoming().amount is number && incoming().amount > 0 && incoming().amount <= 10000000
+        && incoming().reference is string && incoming().reference.size() > 0 && incoming().reference.size() <= 100
+        && incoming().source == 'manual' && incoming().createdAt == request.time
+        && getAfter(/databases/$(database)/documents/feeAccounts/$(incoming().accountId)).data.lastPaymentId == paymentId
+        && getAfter(/databases/$(database)/documents/feeAccounts/$(incoming().accountId)).data.instituteId == instituteId
+        && getAfter(/databases/$(database)/documents/feeAccounts/$(incoming().accountId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/feeAccounts/$(incoming().accountId)).data.paidAmount < getAfter(/databases/$(database)/documents/feeAccounts/$(incoming().accountId)).data.paidAmount;
+      allow update, delete: if false;
+    }
+
+    // 5. Operator Tasks (Call & Message Queue)
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(taskId)
+        && isVerifiedUser()
+        && isValidTask(incoming(), taskId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ownsInstitute(incoming().instituteId);
+      allow update: if isValidId(taskId)
+        && isValidTask(incoming(), taskId)
+        && isVerifiedUser()
+        && (existing().ownerId == request.auth.uid || isAdmin())
+        && incoming().ownerId == existing().ownerId
+        && incoming().instituteId == existing().instituteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().status != 'Completed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'outcome', 'notes', 'assignee', 'priority', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(taskId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 6. Timeline Interactions (Append-Only Audit Trail)
+    match /interactions/{interactionId} {
+      allow get: if isValidId(interactionId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(interactionId)
+        && isVerifiedUser()
+        && isValidInteraction(incoming(), interactionId)
+        && incoming().createdAt == request.time
+        && ownsInstitute(incoming().instituteId);
+      allow update: if false;
+      allow delete: if isValidId(interactionId) && isAdmin();
+    }
+  }
+}
