@@ -5,7 +5,7 @@
 | Environment | Purpose | Data Rules | Flag Defaults |
 | --- | --- | --- | --- |
 | **Local Dev** | Engineering & synthetic UI preview (`npm run dev`) | Synthetic sample data only; no real student PII | `ENABLE_AI=false`, `ENABLE_PAYMENT_WEBHOOKS=false` |
-| **Automated Test / CI** | `.github/workflows/verify.yml` (`bun install --frozen-lockfile`, `lint`, `test`, `build`) | Synthetic test fixtures only | Same as local |
+| **Automated Test / CI** | `.github/workflows/verify.yml` (`npm ci --legacy-peer-deps`, `lint`, `test`, `build`, smoke, browser E2E) | Synthetic test fixtures only | Same as local |
 | **Staging (Required Next)** | Dedicated non-prod Firebase project (`asia-south1` Mumbai) + staging Express host | De-identified/synthetic test tenants; team UAT & emulator validation | `ENABLE_AI=false` until DPA; sandbox gateway keys only |
 | **Production (Blocked)** | Live pilot & commercial institutions | Explicit P0 gate sign-off required before creation | Least-privilege IAM + secret manager + alerts |
 
@@ -13,18 +13,9 @@
 
 ## 2. Build & Run Commands
 
-### Local Development (Bun or Node 22/24+)
+### Local Development (Node 22/24+ & npm)
 ```sh
-# With Bun (matches bun.lock & GitHub CI):
-bun install --frozen-lockfile
-bun run lint
-bun run test
-bun run build
-bun run dev
-
-# With Node/npm (note: recharts requires react-is peer dep if npm skips optional/peer resolution):
-npm install --legacy-peer-deps
-npm install react-is@19.3.1 --no-save --legacy-peer-deps
+npm ci --legacy-peer-deps
 npm run check
 npm run dev
 ```

@@ -1,8 +1,8 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
 
-COPY package.json package-lock.json* bun.lock* ./
-RUN npm install --legacy-peer-deps && npm install react-is@19.3.1 --no-save --legacy-peer-deps
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps
 
 COPY . .
 RUN npm run build

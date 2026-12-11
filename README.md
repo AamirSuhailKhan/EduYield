@@ -9,26 +9,12 @@ Combines a unified workspace for **Admissions Lead Recovery** and **Fee Collecti
 
 ## Local Setup & Verification
 
-Requirements: **Node.js 22/24+** (or **Bun** matching `bun.lock`).
-
-### Option A: Bun (matches CI `.github/workflows/verify.yml`)
+Requirements: **Node.js 22/24+** and **npm 10/11+** (`package-lock.json`). Because `@firebase/eslint-plugin-security-rules@0.0.2` and `vite@8.4.2` declare older `typescript`/`esbuild` peer ranges while running on `typescript@7.0.2` and `esbuild@0.25.x`, install using `--legacy-peer-deps` (see `docs/adr/0003-package-manager.md`):
 ```sh
-bun install --frozen-lockfile
-bun run lint
-bun run test
-bun run build
-bun run dev
-```
-
-### Option B: npm (Windows / Node)
-Note: `recharts@3.11.3` requires peer `react-is@19.3.1` (present in `bun.lock`). Install with `--legacy-peer-deps` and `--no-save` for `react-is` to preserve `package.json` compatibility with `bun.lock`:
-```sh
-npm install --legacy-peer-deps
-npm install react-is@19.3.1 --no-save --legacy-peer-deps
+npm ci --legacy-peer-deps
 npm run check
-node scripts/check-syntax.cjs
-node --experimental-strip-types scripts/verify-backup-and-migration.mjs
-node scripts/smoke-production-server.mjs
+npm run verify:prod
+npm run test:browser
 npm run dev
 ```
 

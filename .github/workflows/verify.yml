@@ -8,11 +8,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun run lint
-      - run: bun run test
-      - run: bun run build
+      - run: npm ci --legacy-peer-deps
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
       - run: node scripts/check-syntax.cjs
       - run: node --experimental-strip-types scripts/verify-backup-and-migration.mjs
       - run: node scripts/smoke-production-server.mjs

@@ -1,24 +1,22 @@
 # ADR 0003 — Canonical Package Manager & Lockfile Strategy (B8)
 
-**Status:** Proposed — Awaiting Owner Decision & Clean Tooling Run (Rule 7 & B8)  
+**Status:** Accepted (`npm` + `package-lock.json`) — Approved by Owner (`A3`)  
 **Date:** 2026-12-11  
-**Context:** `package.json` is currently named `"react-example"` (`0.0.0`), relies on `bun.lock` (`126,709` bytes, used by `.github/workflows/verify.yml` `bun install --frozen-lockfile`), and omits explicit direct dependency `react-is` required as a peer by `recharts@3.11.3` (causing plain `npm install` to warn unless `--legacy-peer-deps` is used). Local Windows development currently has `npm 11.11.0` (`bun` CLI is not installed locally), with `package-lock.json` (`264,540` bytes) kept gitignored.
+**Context:** `package.json` was previously named `"react-example"` (`0.0.0`), relied on `bun.lock`, and omitted explicit direct dependency `react-is` required as a peer by `recharts@3.11.3`. Local Windows hosts `Node v24.14.1` and `npm 11.11.0` without `bun` installed.
 
 ---
 
-## Options Evaluated
+## Decision
+Standardize on **`npm` + `package-lock.json`** across local development, CI (`.github/workflows/verify.yml`), and Docker (`Dockerfile`), remove `bun.lock`, rename `package.json` to `"eduyield"` (`0.1.0`), and pin explicit dependency `"react-is": "19.3.1"`.
 
-### Option 1 — Canonical `bun` (`bun.lock`) + Update CI Lockfile
-- Rename package `"name": "eduyield"`, `"version": "0.1.0"`, add `"react-is": "19.3.1"` explicitly to `dependencies`.
-- Regenerate `bun.lock` (`bun install`) and keep `.github/workflows/verify.yml` on `oven-sh/setup-bun` + `bun install --frozen-lockfile`.
-- **Constraint:** Requires installing `bun` locally or updating `bun.lock` in CI/container, because `bun` is missing on this Windows workstation.
+### Explicit Dependency Record (Rule 7)
+- **Package:** `react-is` (`19.3.1`)
+- **Reason Needed:** Direct runtime peer dependency of `recharts@3.11.3` (previously resolved only implicitly via `bun.lock`).
+- **License:** `MIT`
+- **Known Advisories:** `0` (`npm audit --omit=dev` verified clean).
 
-### Option 2 — Canonical `npm` (`package-lock.json`) + Update CI & Dockerfile
-- Rename package `"name": "eduyield"`, `"version": "0.1.0"`, add `"react-is": "19.3.1"` explicitly to `dependencies`.
-- Commit regenerated `package-lock.json`, remove `bun.lock`, and switch `.github/workflows/verify.yml` + `Dockerfile` to `npm ci`.
-- **Advantage:** Runs natively on the verified local toolchain (`Node v24.14.1` + `npm 11.11.0`) and `node:22-alpine` without requiring `bun` setup.
-
----
+### Peer Dependency Note
+Installing cleanly uses `npm ci --legacy-peer-deps` because `@firebase/eslint-plugin-security-rules@0.0.2` and `vite@8.4.2` declare legacy `typescript <6.1` / optional `esbuild ^0.27` peer ranges while the workspace uses `typescript@7.0.2` and `esbuild@0.25.x`.
 
 ## Related Package Decision (B9)
-- Evaluating `.xlsx` import support requires pinning either `exceljs` or SheetJS after checking current `npm audit` advisories per Rule 7.
+Adding an `.xlsx` workbook parser (`exceljs` vs. SheetJS) remains pending dependency approval (User Skipped `A4`).
