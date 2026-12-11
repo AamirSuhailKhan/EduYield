@@ -10,7 +10,7 @@ import {
   validateServerEnvConfig,
 } from './src/utils/serverSecurity.ts';
 import { TenantDataStore } from './src/utils/tenantEngine.ts';
-import { InMemoryDurableJobQueue, PostgresDurableJobQueue } from './src/utils/durableJobQueue.ts';
+import { InMemoryDurableJobQueue, PostgresDurableJobQueue, startDurableJobWorker } from './src/utils/durableJobQueue.ts';
 import { PostgresRateLimitStore, type RateLimitStore } from './src/utils/rateLimiter.ts';
 import {
   createPostgresSnapshotAdapter,
@@ -93,6 +93,37 @@ async function startServer() {
   const store = new TenantDataStore(persistence);
   const rateLimitStore: RateLimitStore | undefined = pgPool ? new PostgresRateLimitStore(pgPool) : undefined;
   const durableJobQueue = pgPool ? new PostgresDurableJobQueue(pgPool) : new InMemoryDurableJobQueue();
+  const pollIntervalParsed = Number(process.env.DURABLE_WORKER_POLL_MS || '60000');
+  const jobWorker = startDurableJobWorker({
+    jobQueue: durableJobQueue,
+    intervalMs: Number.isFinite(pollIntervalParsed) ? pollIntervalParsed : 60000,
+    getInstituteIds: () => store.exportSnapshot().institutes.map((inst) => inst.id),
+    onRunSweep: async (job) => {
+      const instituteId =
+        job.instituteId ||
+        (typeof job.payload.instituteId === 'string' ? job.payload.instituteId : '');
+      if (!instituteId || !store.getInstitute(instituteId)) return;
+      if (job.queueName === 'fees.reminder.sweep') {
+        store.generateFeeReviewTasks({
+          instituteId,
+          actorUserId: 'system:durable_worker',
+          actorRole: 'system',
+        });
+      }
+      store.runWorkflowEngineDryRun({
+        instituteId,
+        templates: [],
+        actorUserId: 'system:durable_worker',
+        actorRole: 'system',
+      });
+      if (flushPostgres) {
+        await flushPostgres();
+      }
+    },
+    onError: (err, queueName) => {
+      logSafeError(`durable_worker_${queueName || 'tick'}`, err);
+    },
+  });
   const app = createApp({ store, rateLimitStore, durableJobQueue });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -155,6 +186,7 @@ async function startServer() {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    jobWorker.stop();
     console.log(JSON.stringify({ level: 'info', event: 'server_shutdown', signal }));
     server.close(() => {
       const cleanup = async () => {

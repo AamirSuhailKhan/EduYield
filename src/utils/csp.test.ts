@@ -81,3 +81,40 @@ test('production server sends configured CSP header on HTTP responses', async ()
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 });
+
+test('CSP only allows Cloudflare Turnstile origins when turnstileEnabled is true', async () => {
+  const defaultCsp = buildProductionCsp({ firebaseAuthDomain: 'eduyield-pilot.firebaseapp.com' });
+  assert.ok(!directive(defaultCsp, 'script-src').includes('https://challenges.cloudflare.com'));
+  assert.ok(!directive(defaultCsp, 'frame-src').includes('https://challenges.cloudflare.com'));
+
+  const enabledCsp = buildProductionCsp({
+    firebaseAuthDomain: 'eduyield-pilot.firebaseapp.com',
+    turnstileEnabled: true,
+  });
+  assert.ok(directive(enabledCsp, 'script-src').includes('https://challenges.cloudflare.com'));
+  assert.ok(directive(enabledCsp, 'frame-src').includes('https://challenges.cloudflare.com'));
+  assert.ok(directive(enabledCsp, 'connect-src').includes('https://challenges.cloudflare.com'));
+
+  const app = createApp({
+    store: new TenantDataStore(),
+    enableAi: false,
+    enablePaymentWebhooks: false,
+    isProduction: true,
+    turnstileEnabled: true,
+    verifyToken: async () => {
+      throw Object.assign(new Error('Invalid session.'), { statusCode: 401 });
+    },
+  });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const addr = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.ok(directive(csp, 'script-src').includes('https://challenges.cloudflare.com'));
+    assert.ok(directive(csp, 'frame-src').includes('https://challenges.cloudflare.com'));
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});

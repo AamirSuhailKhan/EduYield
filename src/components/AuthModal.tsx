@@ -269,7 +269,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
                 }`}
               >
                 <Mail className="w-3.5 h-3.5" />
-                Staff Email
+                Email Sign-In
               </button>
               <button
                 type="button"
@@ -296,13 +296,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
             {mode === 'staff_email' && (
               <form onSubmit={handleStaffEmailSubmit} className="space-y-3 text-xs">
                 <label className="block font-medium text-slate-700">
-                  Institutional Email
+                  Email Address (Staff or Invited Parent)
                   <input
                     required
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="counsellor@school.edu.in"
+                    placeholder="name@school.edu.in or parent@example.com"
                     className="mt-1 w-full border border-slate-200 rounded-lg p-2.5"
                   />
                 </label>
@@ -327,7 +327,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
                       onClick={() => setEmailAction(emailAction === 'signup' ? 'signin' : 'signup')}
                       className="underline"
                     >
-                      {emailAction === 'signup' ? 'Already have account?' : 'Create staff account'}
+                      {emailAction === 'signup' ? 'Already have account?' : 'Create / activate account'}
                     </button>
                     <button
                       type="button"
@@ -377,6 +377,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
                       Phone OTP (<code className="font-mono">ENABLE_PHONE_AUTH=false</code>) remains disabled until
                       Firebase App Check (<code className="font-mono">VITE_FIREBASE_APP_CHECK_SITE_KEY</code>) and
                       Indian carrier SMS / DLT sender checks are verified in staging.
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Invited parents can already sign in via the <strong>Email Sign-In</strong> tab using their invited email address (or <strong>Google</strong> if enabled).
                     </p>
                   </div>
                 ) : !phoneConfirmation ? (

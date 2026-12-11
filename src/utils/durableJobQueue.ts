@@ -274,3 +274,101 @@ export class InMemoryDurableJobQueue implements DurableJobQueue {
     return this.jobs.filter((j) => !instituteId || j.instituteId === instituteId);
   }
 }
+
+export interface DurableJobWorkerOptions {
+  jobQueue: DurableJobQueueBackend;
+  enabled?: boolean;
+  intervalMs?: number;
+  maxJobsPerTick?: number;
+  getInstituteIds?: () => string[];
+  onRunSweep?: (job: DurableJobRecord) => Promise<void> | void;
+  onError?: (err: unknown, queueName?: DurableQueueName) => void;
+}
+
+export interface DurableJobWorkerHandle {
+  enabled: boolean;
+  tick: () => Promise<number>;
+  stop: () => void;
+}
+
+/**
+ * Starts a graceful, single-flight background worker polling durable queues
+ * (`fees.reminder.sweep` and `workflows.rule.evaluate`) when ENABLE_PG_BOSS_QUEUE=true.
+ */
+export function startDurableJobWorker(options: DurableJobWorkerOptions): DurableJobWorkerHandle {
+  const isEnabled = options.enabled ?? process.env.ENABLE_PG_BOSS_QUEUE === 'true';
+  if (!isEnabled || !options.jobQueue.processNext) {
+    return {
+      enabled: false,
+      tick: async () => 0,
+      stop: () => undefined,
+    };
+  }
+
+  const intervalMs = Math.max(250, options.intervalMs ?? 5000);
+  const maxJobsPerTick = Math.max(1, Math.min(50, options.maxJobsPerTick ?? 10));
+  const queues: DurableQueueName[] = ['fees.reminder.sweep', 'workflows.rule.evaluate'];
+  let stopped = false;
+  let running = false;
+  let lastScheduledHour = '';
+
+  const runTick = async (): Promise<number> => {
+    if (stopped || running || !options.jobQueue.processNext) return 0;
+    running = true;
+    let processedCount = 0;
+    try {
+      if (options.getInstituteIds) {
+        const hourBucket = new Date().toISOString().slice(0, 13);
+        if (hourBucket !== lastScheduledHour) {
+          lastScheduledHour = hourBucket;
+          for (const instituteId of options.getInstituteIds()) {
+            if (!instituteId || stopped) continue;
+            try {
+              await options.jobQueue.enqueue(
+                'fees.reminder.sweep',
+                { instituteId, source: 'scheduled_worker' },
+                { singletonKey: `auto:${instituteId}:fees.reminder.sweep:${hourBucket}`, retryLimit: 3 },
+              );
+            } catch (enqueueErr) {
+              options.onError?.(enqueueErr, 'fees.reminder.sweep');
+            }
+          }
+        }
+      }
+
+      for (const queueName of queues) {
+        for (let i = 0; i < maxJobsPerTick; i += 1) {
+          if (stopped) break;
+          const result = await options.jobQueue.processNext(queueName, async (job) => {
+            if (options.onRunSweep) {
+              await options.onRunSweep(job);
+            }
+          });
+          if (!result.processed) break;
+          processedCount += 1;
+        }
+      }
+    } catch (err) {
+      options.onError?.(err);
+    } finally {
+      running = false;
+    }
+    return processedCount;
+  };
+
+  const timer = setInterval(() => {
+    void runTick();
+  }, intervalMs);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+
+  return {
+    enabled: true,
+    tick: runTick,
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}

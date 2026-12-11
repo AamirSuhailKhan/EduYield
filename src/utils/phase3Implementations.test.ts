@@ -9,7 +9,7 @@ import {
   ConfiguredPaymentGatewayAdapter,
 } from '../integrations/adapters.ts';
 import { createApp } from '../server/app.ts';
-import { InMemoryDurableJobQueue, PostgresDurableJobQueue } from './durableJobQueue.ts';
+import { InMemoryDurableJobQueue, PostgresDurableJobQueue, startDurableJobWorker } from './durableJobQueue.ts';
 import { buildOfficialReceiptPdfBuffer, computeB2bGstQuoteDesignOnly, OfficialReceiptPdfRenderer } from './pdfReceipt.ts';
 import { resolvePgPoolConfig, verifyPublicTurnstileToken } from './serverSecurity.ts';
 import { TenantDataStore } from './tenantEngine.ts';
@@ -236,6 +236,51 @@ test('PGlite relational sync (Option B) + 003 durable job queue retries and DLQ'
     assert.equal(jobs[0].attempts, 2);
   } finally {
     await db.close();
+  }
+});
+
+test('startDurableJobWorker stays dormant when disabled and drains queues cleanly when enabled', async () => {
+  const queue = new InMemoryDurableJobQueue({ enabled: true });
+  await queue.enqueue(
+    'workflows.rule.evaluate',
+    { instituteId: 'inst-worker-1' },
+    { singletonKey: 'manual:workflow:inst-worker-1', retryLimit: 2 },
+  );
+
+  const dormant = startDurableJobWorker({
+    jobQueue: queue,
+    enabled: false,
+    onRunSweep: async () => {
+      throw new Error('Must not execute while dormant');
+    },
+  });
+  assert.equal(dormant.enabled, false);
+  assert.equal(await dormant.tick(), 0);
+  dormant.stop();
+
+  const seen: Array<{ queue: string; instituteId: string | null }> = [];
+  const active = startDurableJobWorker({
+    jobQueue: queue,
+    enabled: true,
+    intervalMs: 60_000,
+    getInstituteIds: () => ['inst-worker-1'],
+    onRunSweep: async (job) => {
+      seen.push({ queue: job.queueName, instituteId: job.instituteId });
+    },
+  });
+  try {
+    assert.equal(active.enabled, true);
+    const firstCount = await active.tick();
+    assert.equal(firstCount, 2);
+    assert.deepEqual(
+      seen.map((s) => s.queue).sort(),
+      ['fees.reminder.sweep', 'workflows.rule.evaluate'],
+    );
+    // Second tick inside same hour stays idempotent via lastScheduledHour + singletonKey
+    const secondCount = await active.tick();
+    assert.equal(secondCount, 0);
+  } finally {
+    active.stop();
   }
 });
 
@@ -852,5 +897,50 @@ test('Neon PgPool defaults & single transient disconnect retry never bypass 409 
     );
   } finally {
     await db.close();
+  }
+});
+
+test('startDurableJobWorker stays dormant when disabled and drains queues cleanly when enabled', async () => {
+  const queue = new InMemoryDurableJobQueue({ enabled: true });
+  await queue.enqueue(
+    'workflows.rule.evaluate',
+    { instituteId: 'inst-worker-1' },
+    { singletonKey: 'manual:workflow:inst-worker-1', retryLimit: 2 },
+  );
+
+  const dormant = startDurableJobWorker({
+    jobQueue: queue,
+    enabled: false,
+    onRunSweep: async () => {
+      throw new Error('Must not execute while dormant');
+    },
+  });
+  assert.equal(dormant.enabled, false);
+  assert.equal(await dormant.tick(), 0);
+  dormant.stop();
+
+  const seen: Array<{ queue: string; instituteId: string | null }> = [];
+  const active = startDurableJobWorker({
+    jobQueue: queue,
+    enabled: true,
+    intervalMs: 60_000,
+    getInstituteIds: () => ['inst-worker-1'],
+    onRunSweep: async (job) => {
+      seen.push({ queue: job.queueName, instituteId: job.instituteId });
+    },
+  });
+  try {
+    assert.equal(active.enabled, true);
+    const firstCount = await active.tick();
+    assert.equal(firstCount, 2);
+    assert.deepEqual(
+      seen.map((s) => s.queue).sort(),
+      ['fees.reminder.sweep', 'workflows.rule.evaluate'],
+    );
+    // Second tick inside same hour stays idempotent via lastScheduledHour + singletonKey
+    const secondCount = await active.tick();
+    assert.equal(secondCount, 0);
+  } finally {
+    active.stop();
   }
 });

@@ -71,6 +71,7 @@ export interface AppOptions {
   durableJobQueue?: DurableJobQueueBackend;
   trustProxy?: TrustProxySetting;
   appCheckEnabled?: boolean;
+  turnstileEnabled?: boolean;
   sentryDsn?: string;
 }
 
@@ -260,6 +261,9 @@ export function createApp(options: AppOptions = {}) {
   const productionCsp = buildProductionCsp({
     firebaseAuthDomain: options.firebaseAuthDomain ?? process.env.VITE_FIREBASE_AUTH_DOMAIN,
     appCheckEnabled: options.appCheckEnabled ?? Boolean(process.env.VITE_FIREBASE_APP_CHECK_SITE_KEY?.trim()),
+    turnstileEnabled:
+      options.turnstileEnabled ??
+      Boolean(process.env.VITE_TURNSTILE_SITE_KEY?.trim() || process.env.ENABLE_PUBLIC_CAPTCHA === 'true'),
   });
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

@@ -35,23 +35,26 @@ export function normalizeAuthDomain(raw: string | undefined | null): string | nu
 export function buildProductionCsp(options: {
   firebaseAuthDomain?: string | null;
   appCheckEnabled?: boolean;
+  turnstileEnabled?: boolean;
 } = {}): string {
   const safeAuthDomain = normalizeAuthDomain(options.firebaseAuthDomain);
   const recaptchaOrigins = options.appCheckEnabled
     ? ' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/'
     : '';
+  const turnstileOrigin = options.turnstileEnabled ? ' https://challenges.cloudflare.com' : '';
   const frameSrc =
     ['https://accounts.google.com', ...(safeAuthDomain ? [`https://${safeAuthDomain}`] : [])].join(' ') +
-    recaptchaOrigins;
+    recaptchaOrigins +
+    turnstileOrigin;
   const connectAuthOrigin = safeAuthDomain ? ` https://${safeAuthDomain}` : '';
 
   return [
     "default-src 'self'",
-    `script-src 'self' https://apis.google.com${recaptchaOrigins}`,
+    `script-src 'self' https://apis.google.com${recaptchaOrigins}${turnstileOrigin}`,
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data: https:",
-    `connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com${connectAuthOrigin} wss://*.firebaseio.com`,
+    `connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com${connectAuthOrigin}${turnstileOrigin} wss://*.firebaseio.com`,
     `frame-src ${frameSrc}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",

@@ -1,6 +1,24 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {ArrowUpRight, ArrowRight, Check, ChevronDown, CircleDollarSign, GraduationCap, ListChecks, Menu, ShieldCheck, Sparkles, TrendingUp, X, Zap, FileSpreadsheet, Users} from 'lucide-react';
 import { Brand } from './Brand';
+
+declare global {
+ interface Window {
+  turnstile?: {
+   render: (
+    container: HTMLElement,
+    options: {
+     sitekey: string;
+     callback?: (token: string) => void;
+     'expired-callback'?: () => void;
+     'error-callback'?: () => void;
+    },
+   ) => string;
+   reset?: (widgetId?: string) => void;
+   remove?: (widgetId?: string) => void;
+  };
+ }
+}
 
 export { Brand };
 
@@ -18,7 +36,11 @@ export function LandingPage({onDemo,onSignIn,canSignIn,error}:{onDemo:(desk?:'ad
  const [legalModal,setLegalModal]=useState<'privacy'|'terms'|'trust'|null>(
    initialPath === '/privacy' ? 'privacy' : initialPath === '/terms' ? 'terms' : initialPath === '/trust' || initialPath === '/security' ? 'trust' : null,
  );
- const [demoModalOpen,setDemoModalOpen]=useState(initialPath === '/demo');
+ const [demoModalOpen,setDemoModalOpen]=useState(initialPath === '/demo' || initialPath === '/contact');
+ const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+ const turnstileWidgetIdRef = useRef<string | null>(null);
+ const [turnstileReady, setTurnstileReady] = useState(false);
+ const [turnstileLoadError, setTurnstileLoadError] = useState(false);
  const [demoContactName,setDemoContactName]=useState('');
  const [demoRoleTitle,setDemoRoleTitle]=useState('Director / Principal');
  const [demoInstituteName,setDemoInstituteName]=useState('');
@@ -73,6 +95,10 @@ export function LandingPage({onDemo,onSignIn,canSignIn,error}:{onDemo:(desk?:'ad
      setDemoCity('');
      setDemoContactChannel('');
      setDemoNotes('');
+     setDemoCaptchaToken('');
+     if (turnstileWidgetIdRef.current && window.turnstile?.reset) {
+      window.turnstile.reset(turnstileWidgetIdRef.current);
+     }
    } catch (err) {
      setDemoFeedback({
        ok: false,
@@ -91,7 +117,8 @@ export function LandingPage({onDemo,onSignIn,canSignIn,error}:{onDemo:(desk?:'ad
    nodes.forEach(node=>observer.observe(node));return()=>observer.disconnect();
  },[]);
  useEffect(()=>{if(!menu)return;const close=(event:KeyboardEvent)=>{if(event.key==='Escape')setMenu(false);};window.addEventListener('keydown',close);return()=>window.removeEventListener('keydown',close);},[menu]);
- useEffect(()=>{if(initialPath==='/pricing'){document.getElementById('pricing')?.scrollIntoView({behavior:'smooth'});}else if(initialPath==='/schools'||initialPath==='/coaching'){document.getElementById('product')?.scrollIntoView({behavior:'smooth'});}},[initialPath]);
+ useEffect(()=>{if(!demoModalOpen||!turnstileSiteKey)return;let cancelled=false;setTurnstileLoadError(false);const mountWidget=()=>{if(cancelled||!turnstileContainerRef.current||!window.turnstile)return;if(turnstileWidgetIdRef.current&&window.turnstile.remove){window.turnstile.remove(turnstileWidgetIdRef.current);turnstileWidgetIdRef.current=null;}turnstileContainerRef.current.innerHTML='';try{turnstileWidgetIdRef.current=window.turnstile.render(turnstileContainerRef.current,{sitekey:turnstileSiteKey,callback:(token:string)=>{if(!cancelled)setDemoCaptchaToken(token);},'expired-callback':()=>{if(!cancelled)setDemoCaptchaToken('');},'error-callback':()=>{if(!cancelled)setTurnstileLoadError(true);}});if(!cancelled)setTurnstileReady(true);}catch{if(!cancelled)setTurnstileLoadError(true);}};if(window.turnstile){mountWidget();}else{let script=document.querySelector<HTMLScriptElement>('script[data-ey-turnstile="true"]');if(!script){script=document.createElement('script');script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';script.async=true;script.defer=true;script.dataset.eyTurnstile='true';document.head.appendChild(script);}const onLoad=()=>mountWidget();const onError=()=>{if(!cancelled)setTurnstileLoadError(true);};script.addEventListener('load',onLoad);script.addEventListener('error',onError);return()=>{cancelled=true;script?.removeEventListener('load',onLoad);script?.removeEventListener('error',onError);if(turnstileWidgetIdRef.current&&window.turnstile?.remove){window.turnstile.remove(turnstileWidgetIdRef.current);turnstileWidgetIdRef.current=null;}};}return()=>{cancelled=true;if(turnstileWidgetIdRef.current&&window.turnstile?.remove){window.turnstile.remove(turnstileWidgetIdRef.current);turnstileWidgetIdRef.current=null;}};},[demoModalOpen,turnstileSiteKey]);
+ useEffect(()=>{if(initialPath==='/pricing'){document.getElementById('pricing')?.scrollIntoView({behavior:'smooth'});}else if(initialPath==='/schools'||initialPath==='/coaching'){document.getElementById('product')?.scrollIntoView({behavior:'smooth'});}else if(initialPath==='/how-it-works'){document.getElementById('how')?.scrollIntoView({behavior:'smooth'});}else if(initialPath==='/about'){document.getElementById('faq')?.scrollIntoView({behavior:'smooth'});}},[initialPath]);
  const email=import.meta.env.VITE_BUSINESS_EMAIL;
  const contact=typeof email==='string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)?email:'';
  const auditUrl=contact?`mailto:${contact}?subject=EduYield%20pilot%20enquiry`:'';
@@ -229,15 +256,18 @@ export function LandingPage({onDemo,onSignIn,canSignIn,error}:{onDemo:(desk?:'ad
            <textarea rows={2} maxLength={500} value={demoNotes} onChange={(e)=>setDemoNotes(e.target.value)} className="mt-1 w-full border border-slate-200 rounded-lg p-2" />
          </label>
          {turnstileSiteKey && (
-           <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700 space-y-1.5">
+           <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700 space-y-2">
              <div>Anti-spam verification configured (Site Key: <code className="font-mono">{turnstileSiteKey.slice(0, 12)}…</code>).</div>
-             <input
-               type="text"
-               value={demoCaptchaToken}
-               onChange={(e)=>setDemoCaptchaToken(e.target.value)}
-               placeholder="Verification token (provided by Cloudflare Turnstile widget)"
-               className="w-full border border-slate-200 rounded px-2 py-1 bg-white"
-             />
+             <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center" />
+             {(!turnstileReady || turnstileLoadError) && (
+               <input
+                 type="text"
+                 value={demoCaptchaToken}
+                 onChange={(e)=>setDemoCaptchaToken(e.target.value)}
+                 placeholder="Fallback verification token (if Turnstile widget is blocked)"
+                 className="w-full border border-slate-200 rounded px-2 py-1 bg-white"
+               />
+             )}
            </div>
          )}
          <div className="flex justify-end gap-2 pt-2">
