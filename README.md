@@ -51,7 +51,7 @@ firebase emulators:exec --only auth,firestore --project demo-eduyield "node scri
 ---
 
 ## Documentation Index
-- **Audit & Readiness:** [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md) · [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md) · [`docs/RESEARCH_IMPLEMENTATION_MATRIX.md`](docs/RESEARCH_IMPLEMENTATION_MATRIX.md) · [`docs/PROGRESS.md`](docs/PROGRESS.md)
+- **Audit & Readiness:** [`docs/COMPLETE_BUGS_GAPS_AND_FIX_GUIDE.md`](docs/COMPLETE_BUGS_GAPS_AND_FIX_GUIDE.md) · [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md) · [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md) · [`docs/RESEARCH_IMPLEMENTATION_MATRIX.md`](docs/RESEARCH_IMPLEMENTATION_MATRIX.md) · [`docs/PROGRESS.md`](docs/PROGRESS.md)
 - **Product & Engineering:** [`docs/PRODUCT_REQUIREMENTS.md`](docs/PRODUCT_REQUIREMENTS.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md) · [`docs/API_DOCUMENTATION.md`](docs/API_DOCUMENTATION.md) · [`docs/PERMISSION_MATRIX.md`](docs/PERMISSION_MATRIX.md)
 - **Security, Privacy & Finance:** [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/PRIVACY_AND_COMPLIANCE.md`](docs/PRIVACY_AND_COMPLIANCE.md) · [`docs/PAYMENT_RECONCILIATION.md`](docs/PAYMENT_RECONCILIATION.md) · [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md)
 - **Operations & DevOps:** [`docs/TESTING.md`](docs/TESTING.md) · [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) · [`docs/BACKUP_AND_RESTORE.md`](docs/BACKUP_AND_RESTORE.md) · [`docs/INCIDENT_RESPONSE.md`](docs/INCIDENT_RESPONSE.md) · [`docs/OPERATIONS_SOP.md`](docs/OPERATIONS_SOP.md) · [`docs/CUSTOMER_ONBOARDING.md`](docs/CUSTOMER_ONBOARDING.md)

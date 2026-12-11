@@ -1,0 +1,46 @@
+
+> react-example@0.0.0 build
+> vite build
+
+[36mvite v8.4.2 [32mbuilding client environment for production...[36m[39m
+transforming...
+✓ 2305 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                               2.36 kB │ gzip:   0.97 kB
+dist/assets/index-L_MgOp6z.css               58.36 kB │ gzip:  13.19 kB
+dist/assets/check-DFLTKJPc.js                 0.11 kB │ gzip:   0.13 kB
+dist/assets/search-BblQUXP-.js                0.16 kB │ gzip:   0.15 kB
+dist/assets/circle-check-DvRfpuHy.js          0.16 kB │ gzip:   0.15 kB
+dist/assets/play-BNeCmAOJ.js                  0.17 kB │ gzip:   0.17 kB
+dist/assets/download-C0e_arD3.js              0.22 kB │ gzip:   0.18 kB
+dist/assets/copy-DARv6OK1.js                  0.22 kB │ gzip:   0.19 kB
+dist/assets/circle-alert-DWQUiEyN.js          0.23 kB │ gzip:   0.17 kB
+dist/assets/calendar-check-Cd-ECnfw.js        0.29 kB │ gzip:   0.21 kB
+dist/assets/server-CUo29rzH.js                0.32 kB │ gzip:   0.20 kB
+dist/assets/trending-up-CeAsYQvU.js           0.46 kB │ gzip:   0.30 kB
+dist/assets/sparkles-B4z2FETh.js              0.48 kB │ gzip:   0.27 kB
+dist/assets/rolldown-runtime-BLXQ4ufn.js      0.77 kB │ gzip:   0.44 kB
+dist/assets/shield-alert-BQOtRmXm.js          1.49 kB │ gzip:   0.64 kB
+dist/assets/TimelineDrawer-Bv9vO--G.js        6.53 kB │ gzip:   2.43 kB
+dist/assets/ParentPortalView-3VmYFUeH.js     13.65 kB │ gzip:   4.08 kB
+dist/assets/AuditImportView-C4i7fhIu.js      16.98 kB │ gzip:   5.84 kB
+dist/assets/TaskQueueView-BJ9jHm9v.js        18.63 kB │ gzip:   5.20 kB
+dist/assets/LandingPage-9ykV6yqv.js          29.25 kB │ gzip:   8.48 kB
+dist/assets/PlaybooksAiView-kGkNXQ1r.js      31.50 kB │ gzip:   8.16 kB
+dist/assets/AdmissionsDeskView-CzNF7ak0.js   32.62 kB │ gzip:   7.34 kB
+dist/assets/OverviewView-BUGu94eV.js         35.47 kB │ gzip:   8.71 kB
+dist/assets/GovernanceView-BJsTcQpc.js       43.07 kB │ gzip:   9.90 kB
+dist/assets/FeeDeskView-0lDjKvmK.js          46.09 kB │ gzip:   9.66 kB
+dist/assets/vendor-firebase-CIM4uVXe.js      78.09 kB │ gzip:  23.07 kB
+dist/assets/index-Xanv3Ur1.js                98.02 kB │ gzip:  29.44 kB
+dist/assets/vendor-react-Cqgrl83v.js        206.59 kB │ gzip:  64.83 kB
+dist/assets/vendor-charts-CyFPJDA3.js       427.68 kB │ gzip: 121.90 kB
+dist/assets/vendor-firestore-DJOOYER9.js    500.26 kB │ gzip: 151.11 kB
+
+[33m[plugin builtin:vite-reporter] 
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.[39m
+[32m✓ built in 1.64s[39m

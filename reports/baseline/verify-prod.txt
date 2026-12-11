@@ -1,0 +1,7 @@
+
+> react-example@0.0.0 verify:prod
+> node scripts/check-syntax.cjs && node --experimental-strip-types scripts/verify-backup-and-migration.mjs && node scripts/smoke-production-server.mjs
+
+TypeScript 7.0.2 full typecheck passed across 43 TS/TSX files.
+{"ok":true,"backupRestoreVerified":true,"migrationVerified":true,"scannedFilesCount":43}
+{"ok":true,"port":56718,"environment":"production","cspActive":true,"spaRoutesVerified":["/workspace","/privacy","/terms","/security","/pricing"],"persistedDemoRequests":1}

@@ -1,0 +1,63 @@
+
+> react-example@0.0.0 test
+> node --experimental-strip-types --test src/utils/*.test.ts
+
+✔ extractTemplatePlaceholders and renderApprovedTemplate render cleanly and block unapproved templates (9.9025ms)
+✔ evaluateOutboundDispatch enforces fail-closed policy, consent, quiet hours, holds, and unconfigured provider (9.7163ms)
+✔ installmentEngine splits odd totals in exact paise and allocates chronologically (12.6832ms)
+✔ impactEngine separates gateway vs manual receipts and reports honest baseline attribution (120.5925ms)
+✔ lifecycleEngine links admissions, fee ledger, duplicates, and interactions by normalized phone (0.7537ms)
+✔ money: exact paise and no overpayment or negative payment (2.4672ms)
+✔ payments preserve a sensitive hold (1.7793ms)
+✔ invalid opening fee balances rejected (133.6608ms)
+✔ India time/date across UTC midnight and quiet hour boundary (2.5205ms)
+✔ lead task has a real five-minute deadline and stable ID (0.5648ms)
+✔ CSV quoted commas, newlines, BOM, escaped quotes and normalized duplicates (0.9422ms)
+✔ CSV invalid shape or unsafe headers fail rather than silently inventing records (0.402ms)
+✔ a fully paid CSV does not fabricate recoverable value (0.1287ms)
+✔ fee import does not silently discard siblings or separate due dates (0.3305ms)
+✔ concession calculation enforces paise balance bounds, approver metadata, and hold preservation (0.4626ms)
+✔ CSV export neutralizes spreadsheet formula injection and escapes commas/quotes (0.8742ms)
+✔ RBAC rejects unauthenticated or unverified accounts with 401 (1.9677ms)
+✔ RBAC enforces strict tenant, status, and branch isolation (0.3505ms)
+✔ RBAC separates counsellor, accountant, principal, and parent permissions cleanly (0.2704ms)
+✔ RBAC enforces MFA for privileged roles when required (0.2026ms)
+✔ formatINR formats standard and compact Indian currency accurately (113.6231ms)
+✔ evaluateLeadSla detects Met, Warning, and Breached 5-minute SLA states (0.3705ms)
+✔ classifyAgeingBucket and computeFeeDue handle concessions and buckets (0.2587ms)
+✔ canContactParent enforces quiet hours (9PM-8AM), sensitive hold, and 1/day cap (0.3583ms)
+✔ computeAdmissionsMetrics and computeFeeMetrics compute accurate desk KPIs (2.2075ms)
+✔ parseAndDedupeCsv filters duplicate phone numbers and estimates leakage (1.2543ms)
+✔ remapCsvColumns maps custom ERP columns safely while skipping ignored headers and blocking duplicates (1.2592ms)
+✔ formatReceiptText and buildReceiptsCsv preserve verification distinction and neutralize formulas (14.8103ms)
+✔ HTTP security headers, disabled AI/webhooks default, and unauthenticated rejection (148.3453ms)
+✔ HTTP multi-tenant isolation, staff invite/revocation, RBAC bounds, and DSAR export (88.4838ms)
+✔ HTTP Razorpay webhook verifies HMAC-SHA256, reconciles ledger, and prevents replay double-crediting (14.4391ms)
+✔ HTTP parent self-service endpoint restricts parents strictly to their linked student records (33.5077ms)
+✔ HTTP full lifecycle: lead stage lock, hold release RBAC split, import rollback, tasks, and DSAR anonymization (34.228ms)
+✔ HTTP role-scoped workspace hydration and note logging enforce least-privilege isolation (14.4072ms)
+✔ HTTP refunds, bulk lead assignment, workflows, support tickets, demo intake, and MFA Super Admin (24.5712ms)
+✔ HTTP guardian DPDP preferences, persisted installments, archive export, and error envelopes (14.9419ms)
+✔ HTTP payment intent state machine, course catalog, and DPDP retention sweep enforce fail-closed bounds (16.4715ms)
+✔ HTTP academic sessions, bounded pagination, and MFA suspension preserve data portability (16.2839ms)
+✔ HTTP member role reassignment enforces privilege bounds and invite accept enforces rate limiting (17.6539ms)
+✔ HTTP multi-branch isolation enforces branch boundaries and concurrent payment guard prevents double-credit (10.958ms)
+✔ HTTP shift handover isolates internal operator notes from student timelines and Parent views (8.9461ms)
+✔ screenTextForPii detects phones, emails, and 12-digit identifiers while allowing de-identified aggregates (12.4681ms)
+✔ redactLogText strips bearer tokens, emails, and phone numbers (1.0934ms)
+✔ verifyHmacSha256Signature validates authentic HMAC-SHA256 webhooks and rejects tampering (14.652ms)
+✔ parseRazorpayWebhookPayload normalizes valid events and rejects invalid amounts (0.7389ms)
+✔ validateServerEnvConfig rejects missing/placeholder secrets when sensitive flags are enabled (1.9959ms)
+✔ JsonFileTenantPersistence survives full server restart preserving RBAC revocation, ledger, and webhook idempotency (273.9167ms)
+✔ JsonFileTenantPersistence backup/restore & HTTP /api/admin/backups enforce SHA-256 verification and MFA (32.2247ms)
+✔ PostgresTenantPersistence initializes schema non-destructively and verifies JSONB SHA-256 integrity (2.3929ms)
+✔ evaluateWorkflowRules detects breached lead SLAs, evaluates fee reminders fail-closed, and skips duplicate keys (20.4823ms)
+✔ SQL migration 001_initial_schema.sql and firestore.indexes.json enforce paise/privacy/index invariants (4.2055ms)
+ℹ tests 51
+ℹ suites 0
+ℹ pass 51
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2646.3589

@@ -17,9 +17,9 @@
 - **PII-Redacted Logging**: `redactLogText` strips Bearer tokens, email addresses, and phone numbers from Express error logs.
 - **Dependency Vulnerability Scan**: `npm audit` reported `0` vulnerabilities.
 
-## 2. Known Security Gaps Blocking Production
-1. **No Authoritative Backend API for Writes**: Financial and operational state currently mutates via browser Firestore SDK under owner-only rules; an owner with direct SDK credentials could bypass client UI checks that aren't mirrored in rules. Move sensitive mutations and RBAC to server-side Firebase Admin SDK endpoints.
-2. **No Multi-User Staff RBAC / MFA / Session Revocation**: Only single-owner login exists today. Privileged accounts (`Owner`, `Principal`, `Finance Manager`, `EduYield Admin`) require MFA enforcement and session revocation before live launch.
-3. **No Firebase App Check / Captcha**: Public login/enquiry endpoints need App Check / anti-bot protection before exposing unauthenticated lead forms.
-4. **No Automated Emulator CI Gate Execution Yet**: `scripts/emulator-smoke.mjs` requires Firebase CLI + Java execution in CI/local.
-5. **No Independent Penetration Test or Secret Rotation Runbook Executed**.
+## 2. Architecture State & Remaining Security Gaps Blocking Production
+1. **Production CSP vs. Popup OAuth & Single-Node JSON Persistence (`server.ts`, `src/server/app.ts`):** Express already implements an authoritative 13-role server RBAC API (`src/server/app.ts`, `src/utils/rbac.ts`), MFA admin gate checks, and atomic single-node persistence (`JsonFileTenantPersistence`), **but** production horizontal scale requires migrating runtime state onto `PostgresTenantPersistence` / row-level SQL (`001_initial_schema.sql`), moving rate-limit buckets off in-memory `Map`, widening production CSP safely for configured Firebase Auth popup `frame-src`, and deprecating the legacy browser `firestoreStore` owner fallback.
+2. **In-App MFA Enrollment & Parent Auth Flow:** Server RBAC enforces `mfaVerified` claims for admin actions, **but** client UI lacks an in-app Firebase TOTP/SMS MFA enrollment flow and non-Google parent/clerk auth options.
+3. **Firebase App Check / Public CAPTCHA:** `POST /api/public/demo-request` enforces honeypot + rate limiting; live public rollout requires App Check / Cloudflare Turnstile / reCAPTCHA protection.
+4. **Automated Emulator CI Execution:** `scripts/emulator-smoke.mjs` is authored cleanly, **but** execution requires Firebase CLI + Java (`firebase` CLI not present on local workstation).
+5. **Independent Penetration Test & Secret Rotation Runbook Execution:** Still unexecuted prior to live production launch.
