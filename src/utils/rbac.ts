@@ -21,6 +21,7 @@ export type Permission =
   | 'staff:revoke'
   | 'leads:view'
   | 'leads:write'
+  | 'leads:approve'
   | 'leads:export'
   | 'fees:view'
   | 'fees:write'
@@ -63,6 +64,7 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:view',
     'leads:view',
     'leads:write',
+    'leads:approve',
     'fees:view',
     'fees:write',
     'hold:enable',
@@ -75,6 +77,7 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:view',
     'leads:view',
     'leads:write',
+    'leads:approve',
     'fees:view',
     'hold:enable',
     'tasks:work',
@@ -95,6 +98,7 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'staff:revoke',
     'leads:view',
     'leads:write',
+    'leads:approve',
     'leads:export',
     'fees:view',
     'fees:write',
@@ -117,6 +121,7 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:manage',
     'leads:view',
     'leads:write',
+    'leads:approve',
     'leads:export',
     'fees:view',
     'fees:write',
@@ -134,6 +139,7 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:view',
     'leads:view',
     'leads:write',
+    'leads:approve',
     'leads:export',
     'fees:view',
     'fees:write',
@@ -179,6 +185,7 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:view',
     'leads:view',
     'leads:write',
+    'leads:approve',
     'fees:view',
   ]),
   'Read-only Auditor': new Set([

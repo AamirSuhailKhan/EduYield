@@ -304,3 +304,46 @@ export function validateSentryDsn(raw: string | undefined): string | null {
     return null;
   }
 }
+
+/**
+ * Verifies a Cloudflare Turnstile response token cleanly when ENABLE_PUBLIC_CAPTCHA=true.
+ * Fails closed whenever captcha enforcement is enabled without a valid secret or token.
+ */
+export async function verifyPublicTurnstileToken(params: {
+  token: string | undefined;
+  remoteIp: string | undefined;
+  secretKey?: string;
+  enabled?: boolean;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: boolean; reason?: string }> {
+  const isEnabled = params.enabled ?? process.env.ENABLE_PUBLIC_CAPTCHA === 'true';
+  if (!isEnabled) return { ok: true };
+
+  const secret = (params.secretKey ?? process.env.TURNSTILE_SECRET_KEY ?? '').trim();
+  if (isPlaceholderSecret(secret)) {
+    return { ok: false, reason: 'Public captcha enforcement enabled without TURNSTILE_SECRET_KEY.' };
+  }
+  const cleanToken = (params.token || '').trim();
+  if (!cleanToken) {
+    return { ok: false, reason: 'Complete the anti-spam verification check before submitting.' };
+  }
+
+  const fn = params.fetchFn ?? fetch;
+  try {
+    const body = new URLSearchParams({ secret, response: cleanToken });
+    if (params.remoteIp) body.set('remoteip', params.remoteIp);
+    const res = await fn('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      signal: AbortSignal.timeout(5000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { success?: boolean };
+    if (!res.ok || !data.success) {
+      return { ok: false, reason: 'Anti-spam verification failed. Please retry.' };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'Anti-spam verification service temporarily unavailable.' };
+  }
+}

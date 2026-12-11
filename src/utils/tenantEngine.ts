@@ -45,6 +45,11 @@ import {
   buildInstallmentSchedule,
   type FeeInstallmentPlanItem,
 } from './installmentEngine.ts';
+import {
+  isSupportImpersonationGrantActive,
+  requiresManagerStageApproval,
+  type SupportImpersonationGrant,
+} from '../integrations/contracts.ts';
 
 export interface BranchRecord {
   id: string;
@@ -280,6 +285,54 @@ export interface TenantOnboardingChecklist {
   updatedBy: string;
 }
 
+export interface PersistedStageApprovalRequest {
+  id: string;
+  instituteId: string;
+  leadId: string;
+  studentName: string;
+  fromStage: LeadStage;
+  toStage: LeadStage;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requestedByUserId: string;
+  requestedAt: string;
+  decidedByUserId?: string;
+  decidedAt?: string;
+  decisionNote?: string;
+}
+
+export interface PersistedSupportImpersonationGrant extends SupportImpersonationGrant {
+  createdAt: string;
+  revokedByUserId?: string;
+}
+
+export interface SettlementReconciliationRecord {
+  id: string;
+  instituteId: string;
+  utrNumber: string;
+  settlementAmountPaise: number;
+  matchedReceiptsPaise: number;
+  paymentIds: string[];
+  status: 'matched' | 'exception';
+  exceptionReason?: string;
+  reconciledAt: string;
+  reconciledBy: string;
+}
+
+export class StageApprovalRequiredError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'STAGE_APPROVAL_REQUIRED' as const;
+  readonly fromStage: LeadStage;
+  readonly toStage: LeadStage;
+
+  constructor(fromStage: LeadStage, toStage: LeadStage) {
+    super(`Moving lead stage from "${fromStage}" to "${toStage}" requires manager approval.`);
+    this.name = 'StageApprovalRequiredError';
+    this.fromStage = fromStage;
+    this.toStage = toStage;
+  }
+}
+
 /**
  * Thrown when adding a lead whose normalized guardian mobile already exists in the institute.
  * Mapped to HTTP 409 Conflict unless allowDuplicate + audited reason are provided.
@@ -326,6 +379,9 @@ export class TenantDataStore {
   private courses = new Map<string, CourseCatalogEntry>();
   private instituteStatuses = new Map<string, InstituteLifecycleStatus>();
   private onboardingChecklists = new Map<string, TenantOnboardingChecklist>();
+  private stageApprovalRequests = new Map<string, PersistedStageApprovalRequest>();
+  private supportGrants = new Map<string, PersistedSupportImpersonationGrant>();
+  private settlementReconciliations = new Map<string, SettlementReconciliationRecord>();
   private readonly persistence?: TenantPersistenceAdapter;
 
   constructor(persistence?: TenantPersistenceAdapter) {
@@ -359,6 +415,9 @@ export class TenantDataStore {
       for (const c of loaded.courses ?? []) this.courses.set(c.id, c);
       for (const [k, st] of loaded.instituteStatuses ?? []) this.instituteStatuses.set(k, st);
       for (const [k, ob] of loaded.onboardingChecklists ?? []) this.onboardingChecklists.set(k, ob);
+      for (const req of loaded.stageApprovalRequests ?? []) this.stageApprovalRequests.set(req.id, req);
+      for (const grant of loaded.supportGrants ?? []) this.supportGrants.set(grant.grantId, grant);
+      for (const settle of loaded.settlementReconciliations ?? []) this.settlementReconciliations.set(settle.id, settle);
     }
   }
 
@@ -393,6 +452,9 @@ export class TenantDataStore {
       courses: Array.from(this.courses.values()),
       instituteStatuses: Array.from(this.instituteStatuses.entries()),
       onboardingChecklists: Array.from(this.onboardingChecklists.entries()),
+      stageApprovalRequests: Array.from(this.stageApprovalRequests.values()),
+      supportGrants: Array.from(this.supportGrants.values()),
+      settlementReconciliations: Array.from(this.settlementReconciliations.values()),
     };
   }
 
@@ -1290,6 +1352,7 @@ export class TenantDataStore {
     note: string;
     demoSlot?: string;
     lostReason?: string;
+    managerApproved?: boolean;
     actorUserId: string;
     actorRole: string;
   }): LeadRecord {
@@ -1297,8 +1360,13 @@ export class TenantDataStore {
     if (!lead || lead.instituteId !== params.instituteId) {
       throw new Error('Lead not found in tenant.');
     }
-    if (lead.stage === 'Admitted' || lead.stage === 'Lost') {
-      throw new Error('Closed lead cannot be modified.');
+    if (!params.managerApproved && requiresManagerStageApproval(lead.stage, params.nextStage)) {
+      if (process.env.ENABLE_EXTENDED_STAGES === 'true') {
+        throw new StageApprovalRequiredError(lead.stage, params.nextStage);
+      }
+      if (lead.stage === 'Admitted' || lead.stage === 'Lost') {
+        throw new Error('Closed lead cannot be modified.');
+      }
     }
     if (params.nextStage === 'Lost' && !params.lostReason?.trim()) {
       throw new Error('Lost-lead reason is required when marking a lead Lost.');
@@ -2876,6 +2944,350 @@ export class TenantDataStore {
     });
     this.flush();
     return next;
+  }
+
+  getFeeAccount(instituteId: string, accountId: string): FeeAccountRecord | undefined {
+    const acc = this.feeAccounts.get(accountId);
+    if (!acc || acc.instituteId !== instituteId) return undefined;
+    return acc;
+  }
+
+  getReceiptDetailsForAccess(params: {
+    instituteId: string;
+    receiptId: string;
+    linkedStudentIds?: string[];
+  }): { receipt: ServerPaymentReceipt; account: FeeAccountRecord; institute: Institute } | null {
+    const receipt = this.payments.get(params.receiptId);
+    if (!receipt || receipt.instituteId !== params.instituteId) return null;
+    const account = this.feeAccounts.get(receipt.accountId);
+    const institute = this.institutes.get(params.instituteId);
+    if (!account || !institute) return null;
+    if (params.linkedStudentIds && !params.linkedStudentIds.includes(account.id)) {
+      return null;
+    }
+    return { receipt, account, institute };
+  }
+
+  requestLeadStageApproval(params: {
+    instituteId: string;
+    leadId: string;
+    toStage: LeadStage;
+    reason: string;
+    actorUserId: string;
+    actorRole: string;
+  }): PersistedStageApprovalRequest {
+    const lead = this.leads.get(params.leadId);
+    if (!lead || lead.instituteId !== params.instituteId) {
+      throw new Error('Lead not found in tenant.');
+    }
+    const reason = params.reason.trim().slice(0, 300);
+    if (reason.length < 4) {
+      throw new Error('Approval reason must be at least 4 characters.');
+    }
+    const reqRecord: PersistedStageApprovalRequest = {
+      id: `stgreq-${randomUUID()}`,
+      instituteId: params.instituteId,
+      leadId: lead.id,
+      studentName: lead.studentName,
+      fromStage: lead.stage,
+      toStage: params.toStage,
+      reason,
+      status: 'pending',
+      requestedByUserId: params.actorUserId,
+      requestedAt: new Date().toISOString(),
+    };
+    this.stageApprovalRequests.set(reqRecord.id, reqRecord);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'lead.stage_approval_requested',
+      targetType: 'lead',
+      targetId: lead.id,
+      summary: `Requested manager approval to move ${lead.studentName} from ${lead.stage} to ${params.toStage}.`,
+    });
+    this.flush();
+    return reqRecord;
+  }
+
+  listStageApprovalRequests(instituteId: string): PersistedStageApprovalRequest[] {
+    return Array.from(this.stageApprovalRequests.values())
+      .filter((r) => r.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
+  }
+
+  decideStageApprovalRequest(params: {
+    instituteId: string;
+    requestId: string;
+    decision: 'approved' | 'rejected';
+    decisionNote?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { request: PersistedStageApprovalRequest; lead?: LeadRecord } {
+    const reqRecord = this.stageApprovalRequests.get(params.requestId);
+    if (!reqRecord || reqRecord.instituteId !== params.instituteId) {
+      throw new Error('Stage approval request not found in tenant.');
+    }
+    if (reqRecord.status !== 'pending') {
+      throw new Error(`Stage approval request already ${reqRecord.status}.`);
+    }
+    const nowIso = new Date().toISOString();
+    const note = params.decisionNote?.trim().slice(0, 300) || reqRecord.reason;
+    let updatedLead: LeadRecord | undefined;
+    if (params.decision === 'approved') {
+      updatedLead = this.advanceLeadStage({
+        instituteId: params.instituteId,
+        leadId: reqRecord.leadId,
+        nextStage: reqRecord.toStage,
+        note: `Manager approved transition (${reqRecord.fromStage} -> ${reqRecord.toStage}): ${note}`,
+        lostReason: reqRecord.toStage === 'Lost' ? note : undefined,
+        managerApproved: true,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+      });
+    }
+    const nextReq: PersistedStageApprovalRequest = {
+      ...reqRecord,
+      status: params.decision,
+      decidedByUserId: params.actorUserId,
+      decidedAt: nowIso,
+      decisionNote: note,
+    };
+    this.stageApprovalRequests.set(reqRecord.id, nextReq);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: params.decision === 'approved' ? 'lead.stage_approval_approved' : 'lead.stage_approval_rejected',
+      targetType: 'lead',
+      targetId: reqRecord.leadId,
+      summary: `${params.decision === 'approved' ? 'Approved' : 'Rejected'} stage change ${reqRecord.fromStage} -> ${reqRecord.toStage}.`,
+    });
+    this.flush();
+    return { request: nextReq, lead: updatedLead };
+  }
+
+  createSupportImpersonationGrant(params: {
+    instituteId: string;
+    supportTicketId: string;
+    grantedToSuperAdminUid: string;
+    ttlMinutes?: number;
+    actorUserId: string;
+    actorRole: string;
+  }): PersistedSupportImpersonationGrant {
+    const ticket = this.supportTickets.get(params.supportTicketId);
+    if (!ticket || ticket.instituteId !== params.instituteId) {
+      throw new Error('Support ticket not found in tenant. Impersonation grants must reference an open ticket.');
+    }
+    const superAdminUid = params.grantedToSuperAdminUid.trim().slice(0, 128);
+    if (!superAdminUid) {
+      throw new Error('Target EduYield Super Admin UID is required.');
+    }
+    const clampedMinutes = Math.max(15, Math.min(240, Math.round(params.ttlMinutes ?? 60)));
+    const nowMs = Date.now();
+    const grant: PersistedSupportImpersonationGrant = {
+      grantId: `supgrant-${randomUUID()}`,
+      instituteId: params.instituteId,
+      supportTicketId: ticket.id,
+      approvedByOwnerUserId: params.actorUserId,
+      grantedToSuperAdminUid: superAdminUid,
+      scope: 'read_only_diagnostics',
+      expiresAtIso: new Date(nowMs + clampedMinutes * 60_000).toISOString(),
+      createdAt: new Date(nowMs).toISOString(),
+    };
+    this.supportGrants.set(grant.grantId, grant);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'support.impersonation_grant_created',
+      targetType: 'supportTicket',
+      targetId: ticket.id,
+      summary: `Granted ${clampedMinutes}m read-only diagnostic support access (${grant.grantId}) for Super Admin.`,
+    });
+    this.flush();
+    return grant;
+  }
+
+  revokeSupportImpersonationGrant(params: {
+    instituteId: string;
+    grantId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): PersistedSupportImpersonationGrant {
+    const grant = this.supportGrants.get(params.grantId);
+    if (!grant || grant.instituteId !== params.instituteId) {
+      throw new Error('Support access grant not found in tenant.');
+    }
+    const updated: PersistedSupportImpersonationGrant = {
+      ...grant,
+      revokedAtIso: new Date().toISOString(),
+      revokedByUserId: params.actorUserId,
+    };
+    this.supportGrants.set(grant.grantId, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'support.impersonation_grant_revoked',
+      targetType: 'supportTicket',
+      targetId: grant.supportTicketId,
+      summary: `Revoked read-only diagnostic support grant ${grant.grantId}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  listSupportImpersonationGrants(instituteId: string): PersistedSupportImpersonationGrant[] {
+    return Array.from(this.supportGrants.values())
+      .filter((g) => g.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  getActiveSupportGrant(instituteId: string, superAdminUid: string): PersistedSupportImpersonationGrant | null {
+    const grants = Array.from(this.supportGrants.values()).filter(
+      (g) => g.instituteId === instituteId && g.grantedToSuperAdminUid === superAdminUid,
+    );
+    return grants.find((g) => isSupportImpersonationGrantActive(g)) ?? null;
+  }
+
+  recordSettlementReconciliation(params: {
+    instituteId: string;
+    utrNumber: string;
+    settlementAmountPaise: number;
+    receiptIds: string[];
+    actorUserId: string;
+    actorRole: string;
+  }): SettlementReconciliationRecord {
+    const utr = params.utrNumber.trim().toUpperCase().slice(0, 64);
+    if (utr.length < 4) throw new Error('Valid bank UTR / settlement reference is required.');
+    if (!Number.isFinite(params.settlementAmountPaise) || params.settlementAmountPaise <= 0 || !Number.isInteger(params.settlementAmountPaise)) {
+      throw new Error('Settlement amount must be a positive integer paise value.');
+    }
+    const targetPaise = params.settlementAmountPaise;
+    let matchedReceiptsPaise = 0;
+    const validIds: string[] = [];
+
+    for (const rId of params.receiptIds.slice(0, 200)) {
+      const rec = this.payments.get(rId);
+      if (!rec || rec.instituteId !== params.instituteId) continue;
+      validIds.push(rec.id);
+      matchedReceiptsPaise += asPaise(rec.amount);
+    }
+
+    const isMatched = validIds.length > 0 && matchedReceiptsPaise === targetPaise;
+    if (isMatched) {
+      for (const rId of validIds) {
+        const rec = this.payments.get(rId);
+        if (!rec) continue;
+        this.payments.set(rId, { ...rec, verified: true });
+        const acc = this.feeAccounts.get(rec.accountId);
+        if (acc && acc.reconciliationStatus !== 'Matched') {
+          this.feeAccounts.set(acc.id, { ...acc, reconciliationStatus: 'Matched' });
+        }
+      }
+    }
+
+    const record: SettlementReconciliationRecord = {
+      id: `stl-${randomUUID()}`,
+      instituteId: params.instituteId,
+      utrNumber: utr,
+      settlementAmountPaise: targetPaise,
+      matchedReceiptsPaise,
+      paymentIds: validIds,
+      status: isMatched ? 'matched' : 'exception',
+      exceptionReason: isMatched
+        ? undefined
+        : validIds.length === 0
+          ? 'No valid tenant receipts found in settlement batch.'
+          : `UTR settlement ${targetPaise} paise != receipts sum ${matchedReceiptsPaise} paise.`,
+      reconciledAt: new Date().toISOString(),
+      reconciledBy: params.actorUserId,
+    };
+    this.settlementReconciliations.set(record.id, record);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: isMatched ? 'fee.settlement_reconciled' : 'fee.settlement_exception',
+      targetType: 'settlement',
+      targetId: record.id,
+      summary: `UTR ${utr}: ${record.status} (${matchedReceiptsPaise}/${targetPaise} paise across ${validIds.length} receipt(s)).`,
+    });
+    this.flush();
+    return record;
+  }
+
+  listSettlementReconciliations(instituteId: string): SettlementReconciliationRecord[] {
+    return Array.from(this.settlementReconciliations.values())
+      .filter((s) => s.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.reconciledAt) - Date.parse(a.reconciledAt));
+  }
+
+  applyInboundMessagingOptOutOrReply(params: {
+    instituteId: string;
+    phone: string;
+    channel: 'WhatsApp' | 'SMS';
+    bodyText: string;
+    inboundMessageId: string;
+  }): { duplicate: boolean; optedOut: boolean; consentUpdated: boolean } {
+    const idempKey = `inbound:${params.instituteId}:${params.inboundMessageId}`;
+    if (this.webhookIdempotency.has(idempKey)) {
+      return { duplicate: true, optedOut: false, consentUpdated: false };
+    }
+    this.webhookIdempotency.add(idempKey);
+    const digits = normalizeIndianMobile(params.phone);
+    if (!digits) {
+      this.flush();
+      return { duplicate: false, optedOut: false, consentUpdated: false };
+    }
+    const cleanText = params.bodyText.trim().slice(0, 500);
+    const optedOut = /\b(stop|unsubscribe|optout|opt-out|cancel)\b/i.test(cleanText);
+    const consKey = `${params.instituteId}:${digits}`;
+    const existing = this.consents.get(consKey);
+
+    if (optedOut) {
+      const nextOptOuts = new Set<'WhatsApp' | 'SMS' | 'Call'>(existing?.optOutChannels ?? []);
+      nextOptOuts.add(params.channel);
+      const updatedConsent: ConsentRecord = {
+        id: existing?.id ?? `cons-${digits}`,
+        instituteId: params.instituteId,
+        guardianPhone: digits,
+        guardianName: existing?.guardianName ?? 'Parent / Guardian',
+        whatsappOptIn: params.channel === 'WhatsApp' ? false : (existing?.whatsappOptIn ?? false),
+        smsOptIn: params.channel === 'SMS' ? false : (existing?.smsOptIn ?? false),
+        voiceOptIn: existing?.voiceOptIn ?? false,
+        guardianVerifiedForMinor: existing?.guardianVerifiedForMinor ?? false,
+        optOutChannels: Array.from(nextOptOuts),
+        updatedAt: new Date().toISOString(),
+        updatedBy: 'system:inbound_webhook',
+      };
+      this.consents.set(consKey, updatedConsent);
+      this.logAudit({
+        instituteId: params.instituteId,
+        actorUserId: 'system:inbound_webhook',
+        actorRole: 'system',
+        action: 'privacy.inbound_optout_applied',
+        targetType: 'consent',
+        targetId: updatedConsent.id,
+        summary: `Applied automated ${params.channel} opt-out from inbound parent keyword.`,
+      });
+    } else {
+      this.interactions.set(`int-${randomUUID()}`, {
+        id: `int-${randomUUID()}`,
+        instituteId: params.instituteId,
+        entityId: digits,
+        entityType: 'fee',
+        channel: params.channel,
+        actor: 'Parent Inbound',
+        outcome: 'Inbound reply received',
+        summary: cleanText || '(Empty inbound message)',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    this.flush();
+    return { duplicate: false, optedOut, consentUpdated: optedOut };
   }
 
   private logAudit(entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) {

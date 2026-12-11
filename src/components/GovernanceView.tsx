@@ -47,6 +47,7 @@ import {
 import {
   AcademicSessionRecord,
   CourseCatalogEntry,
+  type PersistedSupportImpersonationGrant,
   PlatformAdminSummary,
   PublicDemoRequest,
   SupportTicketRecord,
@@ -130,6 +131,10 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     Array<{ id: string; studentAccountId: string; type: string; message: string; status: string; createdAt: string }>
   >([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
+  const [supportGrants, setSupportGrants] = useState<PersistedSupportImpersonationGrant[]>([]);
+  const [grantTicketId, setGrantTicketId] = useState('');
+  const [grantAdminUid, setGrantAdminUid] = useState('');
+  const [grantTtlMins, setGrantTtlMins] = useState(60);
   const [subscription, setSubscription] = useState<TenantSubscriptionRecord | null>(null);
   const [adminSummary, setAdminSummary] = useState<PlatformAdminSummary | null>(null);
   const [adminDemoRequests, setAdminDemoRequests] = useState<PublicDemoRequest[]>([]);
@@ -197,7 +202,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     setGovLoading(true);
     setGovError(null);
     try {
-      const [mRes, bRes, sRes, cRes, impRes, tktRes, subRes, crsRes] = await Promise.all([
+      const [mRes, bRes, sRes, cRes, impRes, tktRes, subRes, crsRes, gRes] = await Promise.all([
         tenantApi.listMembers(tenantId),
         tenantApi.listBranches(tenantId),
         tenantApi.listSessions(tenantId),
@@ -206,6 +211,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         tenantApi.listSupportTickets(tenantId),
         tenantApi.getSubscription(tenantId),
         tenantApi.listCourses(tenantId),
+        tenantApi.listSupportGrants(tenantId).catch(() => ({ grants: [] as PersistedSupportImpersonationGrant[] })),
       ]);
       setMembers(mRes.members);
       setBranches(bRes.branches);
@@ -213,6 +219,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
       setConsents(cRes.consents);
       setImportJobs(impRes.jobs);
       setSupportTickets(tktRes.tickets);
+      setSupportGrants(gRes.grants);
       setSubscription(subRes.subscription);
       setCourses(crsRes.courses);
       try {
@@ -1186,6 +1193,102 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                   <p className="text-slate-500 pt-1 leading-relaxed">{subscription.note}</p>
                 </div>
               )}
+
+              {/* Epic 08: Customer-Approved Time-Limited Support Access Grants */}
+              <div className="border border-slate-200 rounded-lg p-3 text-xs space-y-2.5 bg-white">
+                <div className="font-semibold text-slate-800">
+                  Customer-Approved Support Diagnostic Grants (Time-Limited)
+                </div>
+                <p className="text-slate-500 leading-relaxed">
+                  Platform operators cannot access tenant diagnostics unless an Institution Owner issues a ticket-linked,
+                  auto-expiring read-only grant. Revoke at any time.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    aria-label="Select support ticket for diagnostic access"
+                    value={grantTicketId}
+                    onChange={(e) => setGrantTicketId(e.target.value)}
+                    className="border border-slate-200 rounded px-2 py-1.5 bg-white"
+                  >
+                    <option value="">Select open ticket...</option>
+                    {supportTickets
+                      .filter((t) => t.status !== 'resolved')
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.subject.slice(0, 32)}
+                        </option>
+                      ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={grantAdminUid}
+                    onChange={(e) => setGrantAdminUid(e.target.value)}
+                    placeholder="Super Admin UID"
+                    aria-label="Target EduYield Super Admin UID"
+                    className="border border-slate-200 rounded px-2 py-1.5 bg-white"
+                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="number"
+                      min={15}
+                      max={240}
+                      value={grantTtlMins}
+                      onChange={(e) => setGrantTtlMins(Number(e.target.value || 60))}
+                      aria-label="Grant duration in minutes"
+                      className="w-20 border border-slate-200 rounded px-2 py-1.5 bg-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={!grantTicketId || !grantAdminUid.trim()}
+                      onClick={() =>
+                        void tenantApi
+                          .createSupportGrant(activeServerTenantId, {
+                            supportTicketId: grantTicketId,
+                            grantedToSuperAdminUid: grantAdminUid.trim(),
+                            ttlMinutes: grantTtlMins,
+                          })
+                          .then(() => {
+                            setGrantAdminUid('');
+                            setGovNotice('Issued time-limited read-only diagnostic support grant.');
+                            return loadTenantDetails(activeServerTenantId);
+                          })
+                          .catch((err) => setGovError(err instanceof Error ? err.message : 'Unable to grant support access.'))
+                      }
+                      className="flex-1 px-2.5 py-1.5 bg-[#0F4C3A] text-white rounded font-medium disabled:opacity-40"
+                    >
+                      Approve
+                    </button>
+                  </div>
+                </div>
+                {supportGrants.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    {supportGrants.slice(0, 4).map((g) => (
+                      <div key={g.grantId} className="flex items-center justify-between gap-2 border border-slate-100 rounded px-2 py-1.5 bg-slate-50">
+                        <div>
+                          <span className="font-mono text-[11px] text-slate-900">{g.grantedToSuperAdminUid}</span>{' '}
+                          <span className="text-slate-500">
+                            · {g.revokedAtIso ? 'Revoked' : `Expires ${new Date(g.expiresAtIso).toLocaleString()}`}
+                          </span>
+                        </div>
+                        {!g.revokedAtIso && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void tenantApi
+                                .revokeSupportGrant(activeServerTenantId, g.grantId)
+                                .then(() => loadTenantDetails(activeServerTenantId))
+                                .catch((err) => setGovError(err instanceof Error ? err.message : 'Unable to revoke grant.'))
+                            }
+                            className="px-2 py-0.5 text-[11px] border border-red-200 text-red-700 rounded hover:bg-red-50"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

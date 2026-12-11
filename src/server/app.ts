@@ -1,4 +1,5 @@
 import express from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import { parseXlsxBufferToCsv } from '../utils/xlsxImport.ts';
 import { attachTelemetryMiddleware, TelemetryTracker } from '../utils/telemetry.ts';
 import { buildProductionCsp } from './csp.ts';
@@ -11,7 +12,17 @@ import {
   redactLogText,
   screenTextForPii,
   verifyHmacSha256Signature,
+  verifyPublicTurnstileToken,
 } from '../utils/serverSecurity.ts';
+import {
+  ConfiguredMessagingAdapter,
+  ConfiguredPaymentGatewayAdapter,
+  ConfiguredTelephonyWebhookVerifier,
+  verifyMetaHubSignature256,
+} from '../integrations/adapters.ts';
+import { InMemoryDurableJobQueue, type DurableJobQueueBackend } from '../utils/durableJobQueue.ts';
+import { computeB2bGstQuoteDesignOnly, OfficialReceiptPdfRenderer } from '../utils/pdfReceipt.ts';
+import { asPaise } from '../utils/pilotSafety.ts';
 import {
   authorizeTenantAction,
   hasRolePermission,
@@ -21,6 +32,7 @@ import {
 } from '../utils/rbac.ts';
 import {
   DuplicateLeadError,
+  StageApprovalRequiredError,
   TenantDataStore,
   type InstituteLifecycleStatus,
 } from '../utils/tenantEngine.ts';
@@ -55,6 +67,7 @@ export interface AppOptions {
   isProduction?: boolean;
   firebaseAuthDomain?: string;
   rateLimitStore?: RateLimitStore;
+  durableJobQueue?: DurableJobQueueBackend;
   trustProxy?: TrustProxySetting;
   appCheckEnabled?: boolean;
   sentryDsn?: string;
@@ -102,7 +115,11 @@ export function cleanString(value: unknown, maxLen: number): string {
 export async function verifyFirebaseBearerToken(bearer: string): Promise<AccessContext> {
   const apiKey = process.env.VITE_FIREBASE_API_KEY;
   const projectId = process.env.VITE_FIREBASE_PROJECT_ID;
-  if (!apiKey || !projectId) {
+  const rawEmulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim();
+  const emulatorHost =
+    rawEmulatorHost && /^[a-zA-Z0-9.-]+:\d{1,5}$/.test(rawEmulatorHost) ? rawEmulatorHost : undefined;
+  const effectiveApiKey = apiKey || (emulatorHost ? 'emulator-api-key' : '');
+  if (!effectiveApiKey || !projectId) {
     throw Object.assign(new Error('Identity verification not configured.'), { statusCode: 503 });
   }
   const jwtParts = bearer.split('.');
@@ -116,15 +133,15 @@ export async function verifyFirebaseBearerToken(bearer: string): Promise<AccessC
     throw Object.assign(new Error('Invalid session token.'), { statusCode: 401 });
   }
 
-  const result = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken: bearer }),
-      signal: AbortSignal.timeout(8000),
-    },
-  );
+  const lookupBaseUrl = emulatorHost
+    ? `http://${emulatorHost}/identitytoolkit.googleapis.com/v1/accounts:lookup`
+    : 'https://identitytoolkit.googleapis.com/v1/accounts:lookup';
+  const result = await fetch(`${lookupBaseUrl}?key=${encodeURIComponent(effectiveApiKey)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken: bearer }),
+    signal: AbortSignal.timeout(8000),
+  });
   if (!result.ok) {
     throw Object.assign(new Error('Invalid session.'), { statusCode: 401 });
   }
@@ -175,6 +192,7 @@ export function createApp(options: AppOptions = {}) {
     app.set('trust proxy', trustProxy);
   }
   const limiterStore: RateLimitStore = options.rateLimitStore ?? new InMemoryRateLimitStore();
+  const jobQueue: DurableJobQueueBackend = options.durableJobQueue ?? new InMemoryDurableJobQueue();
   const telemetry = new TelemetryTracker({
     sentryDsn: options.sentryDsn ?? process.env.SENTRY_DSN,
   });
@@ -436,6 +454,15 @@ export function createApp(options: AppOptions = {}) {
       message: 'Too many demo requests from this network. Please retry shortly.',
     });
     if (!ok) return;
+
+    const captcha = await verifyPublicTurnstileToken({
+      token: typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : undefined,
+      remoteIp: req.ip,
+    });
+    if (!captcha.ok) {
+      res.status(400).json({ error: captcha.reason || 'Anti-spam verification failed.' });
+      return;
+    }
 
     try {
       const created = store.submitPublicDemoRequest({
@@ -921,9 +948,68 @@ export function createApp(options: AppOptions = {}) {
       });
       res.json({ lead });
     } catch (err) {
+      if (err instanceof StageApprovalRequiredError) {
+        res.status(409).json({
+          error: err.message,
+          code: err.code,
+          fromStage: err.fromStage,
+          toStage: err.toStage,
+        });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to advance lead stage.' });
     }
   });
+
+  // --- Epic 05: Manager Approval Requests for Stage Reversals / Reopens ---
+  app.get('/api/tenants/:instituteId/stage-approval-requests', requireTenantPermission('leads:view'), (req, res) => {
+    res.json({ requests: store.listStageApprovalRequests(String(req.params.instituteId)) });
+  });
+
+  app.post(
+    '/api/tenants/:instituteId/leads/:leadId/stage-approval-request',
+    requireTenantPermission('leads:write'),
+    (req, res) => {
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const request = store.requestLeadStageApproval({
+          instituteId: String(req.params.instituteId),
+          leadId: String(req.params.leadId),
+          toStage: req.body?.toStage as LeadStage,
+          reason: cleanString(req.body?.reason, 300),
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.status(201).json({ request });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create stage approval request.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/tenants/:instituteId/stage-approval-requests/:requestId/decide',
+    requireTenantPermission('leads:approve'),
+    (req, res) => {
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+        const outcome = store.decideStageApprovalRequest({
+          instituteId: String(req.params.instituteId),
+          requestId: String(req.params.requestId),
+          decision,
+          decisionNote: typeof req.body?.decisionNote === 'string' ? cleanString(req.body.decisionNote, 300) : undefined,
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.json(outcome);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to decide stage approval request.' });
+      }
+    },
+  );
 
   app.get('/api/tenants/:instituteId/fee-accounts', requireTenantPermission('fees:view', { branchQueryKey: 'branchId' }), (req, res) => {
     const id = String(req.params.instituteId);
@@ -1763,6 +1849,487 @@ export function createApp(options: AppOptions = {}) {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update subscription.' });
     }
+  });
+
+  // --- Epics 01–08 Phase 3 Flag-Gated Operational Endpoints ---
+
+  // Epic 01: Hosted payment link creation & bank UTR settlement batch reconciliation
+  app.post(
+    '/api/tenants/:instituteId/fee-accounts/:accountId/payment-links',
+    requireTenantPermission('fees:write'),
+    async (req, res) => {
+      const instituteId = String(req.params.instituteId);
+      const accountId = String(req.params.accountId);
+      const account = store.getFeeAccount(instituteId, accountId);
+      if (!account) {
+        res.status(404).json({ error: 'Fee account not found in tenant.' });
+        return;
+      }
+      if (!webhooksEnabled()) {
+        res.status(503).json({
+          error: 'Hosted payment links are disabled (ENABLE_PAYMENT_WEBHOOKS=false). Complete merchant KYC (LB-03) first.',
+        });
+        return;
+      }
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const amount = Number(req.body?.amount);
+        const intent = store.createPaymentIntent({
+          instituteId,
+          accountId,
+          amount,
+          providerConfigured: true,
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        const adapter = new ConfiguredPaymentGatewayAdapter();
+        const paymentLink = await adapter.createHostedPaymentLink({
+          instituteId,
+          accountId,
+          intentId: intent.id,
+          amountPaise: intent.amountPaise,
+          guardianName: account.guardianName,
+          guardianPhone: account.phone,
+          receiptReference: intent.id.slice(0, 36),
+        });
+        res.status(201).json({ intent, paymentLink });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to generate hosted payment link.' });
+      }
+    },
+  );
+
+  app.get('/api/tenants/:instituteId/reconciliation/settlements', requireTenantPermission('fees:view'), (req, res) => {
+    res.json({ settlements: store.listSettlementReconciliations(String(req.params.instituteId)) });
+  });
+
+  app.post(
+    '/api/tenants/:instituteId/reconciliation/settlement-batch',
+    requireTenantPermission('fees:reconcile'),
+    (req, res) => {
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const settlementAmountPaise = Number(req.body?.settlementAmountPaise);
+        const receiptIds = Array.isArray(req.body?.receiptIds) ? req.body.receiptIds.map(String) : [];
+        const record = store.recordSettlementReconciliation({
+          instituteId: String(req.params.instituteId),
+          utrNumber: cleanString(req.body?.utrNumber, 64),
+          settlementAmountPaise,
+          receiptIds,
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.status(201).json({ settlement: record });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to reconcile settlement batch.' });
+      }
+    },
+  );
+
+  // Epic 02: Approved BSP/DLT dispatch & Meta/BSP signed inbound reply/opt-out handler
+  app.post('/api/tenants/:instituteId/messages/dispatch', requireTenantPermission('comms:send'), async (req, res) => {
+    if (process.env.ENABLE_MESSAGING_ADAPTER !== 'true') {
+      res.status(503).json({
+        error: 'Messaging adapter is disabled (ENABLE_MESSAGING_ADAPTER=false). Complete Meta BSP / TRAI DLT registration (LB-05).',
+      });
+      return;
+    }
+    try {
+      const instituteId = String(req.params.instituteId);
+      const adapter = new ConfiguredMessagingAdapter();
+      const result = await adapter.dispatchApprovedTemplate({
+        instituteId,
+        recipientPhone: cleanString(req.body?.recipientPhone, 24),
+        approvedTemplateId: cleanString(req.body?.approvedTemplateId, 120),
+        dltEntityId: typeof req.body?.dltEntityId === 'string' ? cleanString(req.body.dltEntityId, 120) : undefined,
+        evaluationInput: req.body?.evaluationInput,
+      });
+      res.status(201).json({ dispatch: result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to dispatch approved template.' });
+    }
+  });
+
+  app.post('/api/webhooks/messaging/inbound', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.env.ENABLE_MESSAGING_ADAPTER !== 'true') {
+      res.status(503).json({ error: 'Inbound messaging webhook is disabled (ENABLE_MESSAGING_ADAPTER=false).' });
+      return;
+    }
+    const rawBody = (req as RequestWithRawBody).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+    if (
+      !verifyMetaHubSignature256({
+        rawBody,
+        headerValue: req.header('x-hub-signature-256'),
+        appSecret: process.env.META_APP_SECRET,
+      })
+    ) {
+      res.status(401).json({ error: 'Invalid messaging webhook signature.' });
+      return;
+    }
+    const instituteId = cleanString(req.body?.instituteId, 64);
+    if (!instituteId || !store.getInstitute(instituteId)) {
+      res.status(404).json({ error: 'Unknown target institute.' });
+      return;
+    }
+    const outcome = store.applyInboundMessagingOptOutOrReply({
+      instituteId,
+      phone: cleanString(req.body?.phone, 24),
+      channel: req.body?.channel === 'SMS' ? 'SMS' : 'WhatsApp',
+      bodyText: cleanString(req.body?.text, 500),
+      inboundMessageId: cleanString(req.body?.messageId, 120) || `in-${Date.now()}`,
+    });
+    res.status(202).json({ accepted: true, ...outcome });
+  });
+
+  // Epic 03: Signed inbound telephony & Meta Lead Ads webhooks (fail-closed + deduplicating)
+  app.post('/api/webhooks/telephony', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.env.ENABLE_TELEPHONY_WEBHOOKS !== 'true') {
+      res.status(503).json({ error: 'Telephony webhooks are disabled (ENABLE_TELEPHONY_WEBHOOKS=false).' });
+      return;
+    }
+    const rawBody = (req as RequestWithRawBody).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+    const verifier = new ConfiguredTelephonyWebhookVerifier();
+    let event;
+    try {
+      event = verifier.verifyAndNormalize({
+        rawBody,
+        signatureHeader: req.header('x-telephony-signature'),
+        phoneRaw: cleanString(req.body?.From || req.body?.phone, 24),
+        callSid: cleanString(req.body?.CallSid || req.body?.callSid, 80) || `call-${Date.now()}`,
+        disposition: (req.body?.Status === 'answered' ? 'answered' : 'missed') as 'missed' | 'answered',
+      });
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Invalid telephony webhook.' });
+      return;
+    }
+    const instituteId = cleanString(req.body?.instituteId || req.query.instituteId, 64);
+    let createdLeadId: string | null = null;
+    let deduped = false;
+    if (instituteId && store.getInstitute(instituteId)) {
+      try {
+        const resLead = store.addLead(
+          {
+            instituteId,
+            studentName: cleanString(req.body?.callerName, 120) || `Caller ${event.normalizedPhone.slice(-4)}`,
+            guardianName: cleanString(req.body?.callerName, 120) || 'Inbound Parent',
+            phone: event.normalizedPhone,
+            courseInterest: cleanString(req.body?.courseInterest, 120) || 'General Enquiry',
+            source: 'Missed Call',
+            campaign: 'Telephony Inbound',
+            stage: 'New',
+            temperature: 'Warm',
+            decisionMaker: 'Parent',
+            assignedTo: 'Counselor Desk',
+            firstContactedAt: null,
+            responseMinutes: null,
+            demoSlot: null,
+            feeValue: 0,
+            lostReason: null,
+            preferredLanguage: 'Hindi',
+            lastNote: `Telephony ${event.provider} (${event.callSid}) disposition=${event.disposition}`,
+          },
+          'system:telephony_webhook',
+          'system',
+        );
+        createdLeadId = resLead.id;
+      } catch (err) {
+        if (err instanceof DuplicateLeadError) {
+          deduped = true;
+          createdLeadId = err.existingLeadId;
+        }
+      }
+    }
+    res.status(202).json({ accepted: true, event, leadId: createdLeadId, deduped });
+  });
+
+  app.get('/api/webhooks/meta-leads', (req, res) => {
+    if (process.env.ENABLE_META_LEAD_ADS !== 'true') {
+      res.status(503).json({ error: 'Meta Lead Ads integration is disabled (ENABLE_META_LEAD_ADS=false).' });
+      return;
+    }
+    const expectedToken = process.env.META_VERIFY_TOKEN || '';
+    const token = cleanString(req.query['hub.verify_token'], 128);
+    const challenge = cleanString(req.query['hub.challenge'], 128);
+    const mode = cleanString(req.query['hub.mode'], 32);
+    const tokenBuf = Buffer.from(token);
+    const expectedBuf = Buffer.from(expectedToken);
+    if (
+      mode === 'subscribe' &&
+      expectedBuf.length > 0 &&
+      tokenBuf.length === expectedBuf.length &&
+      timingSafeEqual(tokenBuf, expectedBuf)
+    ) {
+      res.status(200).type('text/plain').send(challenge);
+      return;
+    }
+    res.status(403).json({ error: 'Invalid Meta verify token.' });
+  });
+
+  app.post('/api/webhooks/meta-leads', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.env.ENABLE_META_LEAD_ADS !== 'true') {
+      res.status(503).json({ error: 'Meta Lead Ads integration is disabled (ENABLE_META_LEAD_ADS=false).' });
+      return;
+    }
+    const rawBody = (req as RequestWithRawBody).rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}));
+    if (
+      !verifyMetaHubSignature256({
+        rawBody,
+        headerValue: req.header('x-hub-signature-256'),
+        appSecret: process.env.META_APP_SECRET,
+      })
+    ) {
+      res.status(401).json({ error: 'Invalid Meta Lead Ads signature.' });
+      return;
+    }
+    const instituteId = cleanString(req.body?.instituteId || req.query.instituteId, 64);
+    let createdLeadId: string | null = null;
+    let deduped = false;
+    if (instituteId && store.getInstitute(instituteId) && req.body?.phone) {
+      try {
+        const resLead = store.addLead(
+          {
+            instituteId,
+            studentName: cleanString(req.body?.studentName, 120) || 'Meta Lead',
+            guardianName: cleanString(req.body?.guardianName, 120) || 'Parent / Guardian',
+            phone: cleanString(req.body?.phone, 24),
+            courseInterest: cleanString(req.body?.courseInterest, 120) || 'Admissions Enquiry',
+            source: 'Meta Ads',
+            campaign: cleanString(req.body?.campaign, 120) || 'Meta Lead Form',
+            stage: 'New',
+            temperature: 'Warm',
+            decisionMaker: 'Parent',
+            assignedTo: 'Counselor Desk',
+            firstContactedAt: null,
+            responseMinutes: null,
+            demoSlot: null,
+            feeValue: 0,
+            lostReason: null,
+            preferredLanguage: 'Hindi',
+            lastNote: cleanString(req.body?.notes, 400) || 'Captured from Meta Lead Ads webhook.',
+          },
+          'system:meta_lead_ads',
+          'system',
+        );
+        createdLeadId = resLead.id;
+      } catch (err) {
+        if (err instanceof DuplicateLeadError) {
+          deduped = true;
+          createdLeadId = err.existingLeadId;
+        }
+      }
+    }
+    res.status(202).json({ accepted: true, leadId: createdLeadId, deduped });
+  });
+
+  // Epic 04: Durable Job Queue inspection & idempotent reminder/workflow sweep enqueue
+  app.get('/api/tenants/:instituteId/jobs', requireTenantPermission('workflows:run'), async (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    const jobs = jobQueue.listJobs ? await jobQueue.listJobs(instituteId) : [];
+    res.json({ jobs, enabled: process.env.ENABLE_PG_BOSS_QUEUE === 'true' });
+  });
+
+  app.post('/api/tenants/:instituteId/jobs/sweep', requireTenantPermission('workflows:run'), async (req, res) => {
+    if (process.env.ENABLE_PG_BOSS_QUEUE !== 'true') {
+      res.status(503).json({ error: 'Durable job queue is disabled (ENABLE_PG_BOSS_QUEUE=false).' });
+      return;
+    }
+    try {
+      const instituteId = String(req.params.instituteId);
+      const queueName =
+        req.body?.queueName === 'workflows.rule.evaluate' ? 'workflows.rule.evaluate' : 'fees.reminder.sweep';
+      const dateBucket = new Date().toISOString().slice(0, 13);
+      const singletonKey = cleanString(req.body?.singletonKey, 180) || `${instituteId}:${queueName}:${dateBucket}`;
+      const queued = await jobQueue.enqueue(
+        queueName,
+        { instituteId, requestedAt: new Date().toISOString() },
+        { singletonKey, retryLimit: 3 },
+      );
+      let processedResult: { processed: boolean; status?: string; jobId?: string } | null = null;
+      if (req.body?.processNow === true && jobQueue.processNext) {
+        processedResult = await jobQueue.processNext(queueName, async () => {
+          store.runWorkflowEngineDryRun({
+            instituteId,
+            templates: [],
+            actorUserId: 'system:durable_worker',
+            actorRole: 'system',
+          });
+        });
+      }
+      res.status(201).json({ ...queued, processedResult });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to enqueue durable job.' });
+    }
+  });
+
+  // Epic 06: Server-side Parent & Finance PDF Receipt Download (< 4 KB, Cache-Control: no-store)
+  app.get('/api/tenants/:instituteId/receipts/:receiptId/pdf', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const actor = await authenticateRequest(req, res);
+    if (!actor) return;
+    const instituteId = String(req.params.instituteId);
+    const receiptId = String(req.params.receiptId);
+    const membership = store.getMembership(instituteId, actor.userId);
+    if (!membership || membership.status !== 'active') {
+      res.status(403).json({ error: 'No active membership in requested institute.' });
+      return;
+    }
+
+    const canStaffView = hasRolePermission(membership.role, 'fees:view');
+    const canParentView = hasRolePermission(membership.role, 'parent:self_view');
+    if (!canStaffView && !canParentView) {
+      res.status(403).json({ error: 'Insufficient permission to download fee receipts.' });
+      return;
+    }
+
+    const details = store.getReceiptDetailsForAccess({
+      instituteId,
+      receiptId,
+      linkedStudentIds: canStaffView ? undefined : (membership.linkedStudentIds ?? []),
+    });
+    if (!details) {
+      res.status(404).json({ error: 'Fee receipt not found for this account.' });
+      return;
+    }
+    if (process.env.ENABLE_PDF_RECEIPTS !== 'true') {
+      res.status(503).json({ error: 'Server-side PDF receipt renderer is disabled (ENABLE_PDF_RECEIPTS=false).' });
+      return;
+    }
+
+    try {
+      const renderer = new OfficialReceiptPdfRenderer({ enabled: true });
+      const pdfBuffer = await renderer.renderOfficialReceiptPdf({
+        instituteName: details.institute.name,
+        receiptId: details.receipt.id,
+        studentName: details.account.studentName,
+        guardianName: details.account.guardianName,
+        amountPaise: asPaise(details.receipt.amount),
+        reference: details.receipt.reference,
+        verifiedGateway: details.receipt.verified,
+        issuedAtIso: details.receipt.createdAt,
+      });
+      const safeFileRef = details.receipt.reference.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 48) || 'receipt';
+      res.status(200);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="eduyield-${safeFileRef}.pdf"`);
+      res.send(pdfBuffer);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to generate PDF receipt.' });
+    }
+  });
+
+  // Epic 07: B2B SaaS GST Prorated Quote Estimator (Design-Only until CA Sign-Off LB-04)
+  app.post('/api/tenants/:instituteId/subscription/quote', requireTenantPermission('tenant:manage'), (req, res) => {
+    if (process.env.ENABLE_B2B_BILLING !== 'true') {
+      res.status(503).json({
+        error: 'B2B invoice/billing generation is disabled (ENABLE_B2B_BILLING=false) until CA validates GST/TDS treatment (LB-04).',
+      });
+      return;
+    }
+    try {
+      const quote = computeB2bGstQuoteDesignOnly(
+        {
+          monthlyRetainerInr: Number(req.body?.monthlyRetainerInr ?? 0),
+          daysUsed: Number(req.body?.daysUsed ?? 30),
+          daysInPeriod: Number(req.body?.daysInPeriod ?? 30),
+          sameStateSupply: req.body?.sameStateSupply !== false,
+          includeTdsSection194JEstimate: Boolean(req.body?.includeTdsSection194JEstimate),
+        },
+        { enabled: true },
+      );
+      res.json({ quote });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to calculate quote.' });
+    }
+  });
+
+  // Epic 08: Customer-Approved Time-Limited Super Admin Support Grants & Read-Only Diagnostics
+  app.get('/api/tenants/:instituteId/support-grants', requireTenantPermission('tenant:view'), (req, res) => {
+    res.json({ grants: store.listSupportImpersonationGrants(String(req.params.instituteId)) });
+  });
+
+  app.post('/api/tenants/:instituteId/support-grants', requireTenantPermission('tenant:manage'), (req, res) => {
+    try {
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const grant = store.createSupportImpersonationGrant({
+        instituteId: String(req.params.instituteId),
+        supportTicketId: cleanString(req.body?.supportTicketId, 128),
+        grantedToSuperAdminUid: cleanString(req.body?.grantedToSuperAdminUid, 128),
+        ttlMinutes: typeof req.body?.ttlMinutes === 'number' ? req.body.ttlMinutes : 60,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ grant });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to issue support grant.' });
+    }
+  });
+
+  app.post(
+    '/api/tenants/:instituteId/support-grants/:grantId/revoke',
+    requireTenantPermission('tenant:manage'),
+    (req, res) => {
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const grant = store.revokeSupportImpersonationGrant({
+          instituteId: String(req.params.instituteId),
+          grantId: String(req.params.grantId),
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.json({ grant });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to revoke support grant.' });
+      }
+    },
+  );
+
+  app.get('/api/admin/tenants/:instituteId/diagnostics', async (req, res) => {
+    const actor = await requireSuperAdmin(req, res);
+    if (!actor) return;
+    const instituteId = String(req.params.instituteId);
+    const inst = store.getInstitute(instituteId);
+    if (!inst) {
+      res.status(404).json({ error: 'Institute not found.' });
+      return;
+    }
+    if (process.env.ENABLE_SUPPORT_IMPERSONATION !== 'true') {
+      res.status(503).json({ error: 'Support impersonation diagnostics are disabled (ENABLE_SUPPORT_IMPERSONATION=false).' });
+      return;
+    }
+    const activeGrant = store.getActiveSupportGrant(instituteId, actor.userId);
+    if (!activeGrant) {
+      res.status(403).json({
+        error: 'Active customer-approved SupportImpersonationGrant required for tenant read-only diagnostics.',
+      });
+      return;
+    }
+    const jobs = jobQueue.listJobs ? await jobQueue.listJobs(instituteId) : [];
+    res.json({
+      scope: activeGrant.scope,
+      grantId: activeGrant.grantId,
+      supportTicketId: activeGrant.supportTicketId,
+      expiresAtIso: activeGrant.expiresAtIso,
+      institute: {
+        id: inst.id,
+        name: inst.name,
+        segment: inst.segment,
+        accountStatus: store.getInstituteStatus(instituteId),
+      },
+      counts: {
+        leads: store.listLeads(instituteId).length,
+        feeAccounts: store.listFeeAccounts(instituteId).length,
+        receipts: store.listReceipts(instituteId).length,
+        openTickets: store.listSupportTickets(instituteId).filter((t) => t.status !== 'resolved').length,
+        jobsQueued: jobs.filter((j) => j.status === 'queued').length,
+      },
+    });
   });
 
   app.get('/api/tenants/:instituteId/impact', requireTenantPermission('tenant:view'), (req, res) => {

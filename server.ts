@@ -10,6 +10,7 @@ import {
   validateServerEnvConfig,
 } from './src/utils/serverSecurity.ts';
 import { TenantDataStore } from './src/utils/tenantEngine.ts';
+import { InMemoryDurableJobQueue, PostgresDurableJobQueue } from './src/utils/durableJobQueue.ts';
 import { PostgresRateLimitStore, type RateLimitStore } from './src/utils/rateLimiter.ts';
 import {
   createPostgresSnapshotAdapter,
@@ -48,7 +49,7 @@ async function startServer() {
       executor: pool,
       instanceKey: process.env.EDUYIELD_PG_INSTANCE_KEY || 'primary',
     });
-    const migrationFiles = ['001_initial_schema.sql', '002_remediation_tables.sql']
+    const migrationFiles = ['001_initial_schema.sql', '002_remediation_tables.sql', '003_durable_ops_and_epics.sql']
       .map((file) => {
         const fullPath = path.resolve(__dirname, 'docs', 'migrations', file);
         return fs.existsSync(fullPath) ? { version: file, sql: fs.readFileSync(fullPath, 'utf8') } : null;
@@ -76,7 +77,8 @@ async function startServer() {
 
   const store = new TenantDataStore(persistence);
   const rateLimitStore: RateLimitStore | undefined = pgPool ? new PostgresRateLimitStore(pgPool) : undefined;
-  const app = createApp({ store, rateLimitStore });
+  const durableJobQueue = pgPool ? new PostgresDurableJobQueue(pgPool) : new InMemoryDurableJobQueue();
+  const app = createApp({ store, rateLimitStore, durableJobQueue });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

@@ -29,6 +29,8 @@ export function LandingPage({onDemo,onSignIn,canSignIn,error}:{onDemo:(desk?:'ad
  const [demoDesk,setDemoDesk]=useState<'admissions'|'fees'|'both'>('both');
  const [demoNotes,setDemoNotes]=useState('');
  const [demoHoneypot,setDemoHoneypot]=useState('');
+ const [demoCaptchaToken,setDemoCaptchaToken]=useState('');
+ const turnstileSiteKey = typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_TURNSTILE_SITE_KEY || '').trim() : '';
  const [demoSubmitting,setDemoSubmitting]=useState(false);
  const [demoFeedback,setDemoFeedback]=useState<{ok:boolean;text:string}|null>(null);
  const [roiEnquiries,setRoiEnquiries]=useState(150);
@@ -56,6 +58,7 @@ export function LandingPage({onDemo,onSignIn,canSignIn,error}:{onDemo:(desk?:'ad
          preferredDesk: demoDesk,
          notes: demoNotes,
          websiteUrl: demoHoneypot,
+         ...(demoCaptchaToken.trim() ? { captchaToken: demoCaptchaToken.trim() } : {}),
        }),
        signal: AbortSignal.timeout(10000),
      });
@@ -225,6 +228,18 @@ export function LandingPage({onDemo,onSignIn,canSignIn,error}:{onDemo:(desk?:'ad
          <label className="block">Notes / Current CRM or ERP (optional)
            <textarea rows={2} maxLength={500} value={demoNotes} onChange={(e)=>setDemoNotes(e.target.value)} className="mt-1 w-full border border-slate-200 rounded-lg p-2" />
          </label>
+         {turnstileSiteKey && (
+           <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700 space-y-1.5">
+             <div>Anti-spam verification configured (Site Key: <code className="font-mono">{turnstileSiteKey.slice(0, 12)}…</code>).</div>
+             <input
+               type="text"
+               value={demoCaptchaToken}
+               onChange={(e)=>setDemoCaptchaToken(e.target.value)}
+               placeholder="Verification token (provided by Cloudflare Turnstile widget)"
+               className="w-full border border-slate-200 rounded px-2 py-1 bg-white"
+             />
+           </div>
+         )}
          <div className="flex justify-end gap-2 pt-2">
            <button type="button" onClick={()=>setDemoModalOpen(false)} className="px-3.5 py-2 border border-slate-200 rounded-lg">Close</button>
            <button type="submit" disabled={demoSubmitting} className="px-4 py-2 font-semibold text-white bg-[#1f5944] rounded-lg disabled:opacity-50">

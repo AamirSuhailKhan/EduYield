@@ -21,10 +21,13 @@ import type {
   ParentSupportRequest,
   PaymentIntentRecord,
   PersistedInstallmentPlan,
+  PersistedStageApprovalRequest,
+  PersistedSupportImpersonationGrant,
   PlatformAdminSummary,
   PublicDemoRequest,
   RefundRecord,
   ServerPaymentReceipt,
+  SettlementReconciliationRecord,
   SupportTicketRecord,
   TenantOnboardingChecklist,
   TenantSubscriptionRecord,
@@ -589,5 +592,95 @@ export const tenantApi = {
     authedJson<{ instituteId: string; status: InstituteLifecycleStatus }>(
       `/api/admin/institutes/${encodeURIComponent(instituteId)}/status`,
       { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  downloadReceiptPdf: async (instituteId: string, receiptId: string): Promise<Blob> => {
+    if (!auth.currentUser) {
+      throw new Error('Sign in with a verified Firebase account to download official PDF receipts.');
+    }
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch(
+      `/api/tenants/${encodeURIComponent(instituteId)}/receipts/${encodeURIComponent(receiptId)}/pdf`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new ApiRequestError(data.error || `PDF receipt download failed (${res.status}).`, res.status);
+    }
+    return res.blob();
+  },
+  createHostedPaymentLink: (instituteId: string, accountId: string, amount: number) =>
+    authedJson<{
+      intent: PaymentIntentRecord;
+      paymentLink: { provider: 'razorpay' | 'cashfree'; providerLinkId: string; hostedUrl: string; expiresAt: string };
+    }>(`/api/tenants/${encodeURIComponent(instituteId)}/fee-accounts/${encodeURIComponent(accountId)}/payment-links`, {
+      method: 'POST',
+      body: JSON.stringify({ amount }),
+    }),
+  listSettlements: (instituteId: string) =>
+    authedJson<{ settlements: SettlementReconciliationRecord[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/reconciliation/settlements`,
+    ),
+  reconcileSettlementBatch: (
+    instituteId: string,
+    payload: { utrNumber: string; settlementAmountPaise: number; receiptIds: string[] },
+  ) =>
+    authedJson<{ settlement: SettlementReconciliationRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/reconciliation/settlement-batch`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  listStageApprovalRequests: (instituteId: string) =>
+    authedJson<{ requests: PersistedStageApprovalRequest[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/stage-approval-requests`,
+    ),
+  requestStageApproval: (
+    instituteId: string,
+    leadId: string,
+    payload: { toStage: LeadStage; reason: string },
+  ) =>
+    authedJson<{ request: PersistedStageApprovalRequest }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/leads/${encodeURIComponent(leadId)}/stage-approval-request`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  decideStageApproval: (
+    instituteId: string,
+    requestId: string,
+    payload: { decision: 'approved' | 'rejected'; decisionNote?: string },
+  ) =>
+    authedJson<{ request: PersistedStageApprovalRequest; lead?: LeadRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/stage-approval-requests/${encodeURIComponent(requestId)}/decide`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  listSupportGrants: (instituteId: string) =>
+    authedJson<{ grants: PersistedSupportImpersonationGrant[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/support-grants`,
+    ),
+  createSupportGrant: (
+    instituteId: string,
+    payload: { supportTicketId: string; grantedToSuperAdminUid: string; ttlMinutes?: number },
+  ) =>
+    authedJson<{ grant: PersistedSupportImpersonationGrant }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/support-grants`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  revokeSupportGrant: (instituteId: string, grantId: string) =>
+    authedJson<{ grant: PersistedSupportImpersonationGrant }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/support-grants/${encodeURIComponent(grantId)}/revoke`,
+      { method: 'POST' },
+    ),
+  listDurableJobs: (instituteId: string) =>
+    authedJson<{ jobs: Array<{ id: string; queueName: string; status: string; attempts: number }>; enabled: boolean }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/jobs`,
+    ),
+  triggerDurableSweep: (
+    instituteId: string,
+    queueName: 'fees.reminder.sweep' | 'workflows.rule.evaluate',
+    processNow = false,
+  ) =>
+    authedJson<{ jobId: string; deduplicated?: boolean }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/jobs/sweep`,
+      { method: 'POST', body: JSON.stringify({ queueName, processNow }) },
     ),
 };

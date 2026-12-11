@@ -50,6 +50,7 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
   const [reqType, setReqType] = useState<'callback' | 'payment_plan' | 'dispute' | 'assistance'>('payment_plan');
   const [reqMessage, setReqMessage] = useState('');
   const [reqError, setReqError] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [submittedReqs, setSubmittedReqs] = useState<LocalParentReq[]>([]);
   const [prefWa, setPrefWa] = useState(true);
   const [prefSms, setPrefSms] = useState(false);
@@ -177,6 +178,22 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
     link.download = `receipt-${r.reference}.txt`;
     link.click();
     URL.revokeObjectURL(url);
+  }
+
+  async function downloadOfficialPdf(r: PaymentReceipt) {
+    if (!activeAccount || !instituteId || !isServerRbac || isDemo) return;
+    setPdfError(null);
+    try {
+      const pdfBlob = await tenantApi.downloadReceiptPdf(instituteId, r.id);
+      const url = URL.createObjectURL(pdfBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `eduyield-receipt-${r.reference}.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Official PDF receipt is unavailable.');
+    }
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -322,6 +339,11 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
                 <Receipt className="w-4 h-4 text-[#0F4C3A]" />
                 Payment History & Receipts ({accountReceipts.length})
               </div>
+              {pdfError && (
+                <div role="alert" className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                  {pdfError}
+                </div>
+              )}
               {accountReceipts.length === 0 ? (
                 <p className="text-xs text-slate-500">
                   {activeAccount.paidAmount > 0
@@ -349,6 +371,17 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
                           <Download className="w-3 h-3" />
                           Receipt
                         </button>
+                        {!isDemo && isServerRbac && instituteId && (
+                          <button
+                            type="button"
+                            onClick={() => void downloadOfficialPdf(r)}
+                            aria-label={`Download official PDF receipt ${r.reference}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0F4C3A] border border-[#0F4C3A]/30 rounded hover:bg-emerald-50"
+                          >
+                            <Download className="w-3 h-3" />
+                            PDF
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

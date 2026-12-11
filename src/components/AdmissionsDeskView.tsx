@@ -56,9 +56,12 @@ const STAGE_FILTERS: Array<'All' | LeadStage> = [
   'New',
   'Contacted',
   'Demo Booked',
+  'Visit Scheduled',
   'Demo Attended',
+  'Application Started',
   'Fee Discussion',
   'Admitted',
+  'Deferred -> Nurture',
   'Nurture',
   'Lost',
 ];
@@ -114,7 +117,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
 
   // Lost / Nurture Modal state
   const [closeTarget, setCloseTarget] = useState<LeadRecord | null>(null);
-  const [closeStage, setCloseStage] = useState<'Lost' | 'Nurture'>('Lost');
+  const [closeStage, setCloseStage] = useState<'Lost' | 'Nurture' | 'Deferred -> Nurture'>('Lost');
   const [lostReason, setLostReason] = useState(LOST_REASONS[0]);
   const [closeNote, setCloseNote] = useState('');
   const [closeError, setCloseError] = useState<string | null>(null);
@@ -1078,10 +1081,11 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                 <select
                   id="close-stage-select"
                   value={closeStage}
-                  onChange={(e) => setCloseStage(e.target.value as 'Lost' | 'Nurture')}
+                  onChange={(e) => setCloseStage(e.target.value as 'Lost' | 'Nurture' | 'Deferred -> Nurture')}
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
                 >
                   <option value="Lost">Lost (closed — record reason)</option>
+                  <option value="Deferred -> Nurture">Deferred -&gt; Nurture (next session follow-up)</option>
                   <option value="Nurture">Nurture (future batch reactivation)</option>
                 </select>
               </div>

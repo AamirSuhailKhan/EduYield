@@ -5,9 +5,12 @@ export type LeadStage =
   | 'New'
   | 'Contacted'
   | 'Demo Booked'
+  | 'Visit Scheduled'
   | 'Demo Attended'
+  | 'Application Started'
   | 'Fee Discussion'
   | 'Admitted'
+  | 'Deferred -> Nurture'
   | 'Lost'
   | 'Nurture';
 
@@ -309,10 +312,12 @@ export function computeAdmissionsMetrics(
       : 0;
 
   const demosBooked = leads.filter((l) =>
-    ['Demo Booked', 'Demo Attended', 'Fee Discussion', 'Admitted'].includes(l.stage),
+    ['Demo Booked', 'Visit Scheduled', 'Demo Attended', 'Application Started', 'Fee Discussion', 'Admitted'].includes(
+      l.stage,
+    ),
   ).length;
   const demosAttended = leads.filter((l) =>
-    ['Demo Attended', 'Fee Discussion', 'Admitted'].includes(l.stage),
+    ['Demo Attended', 'Application Started', 'Fee Discussion', 'Admitted'].includes(l.stage),
   ).length;
   const admittedLeads = leads.filter((l) => l.stage === 'Admitted');
   const admissionsCount = admittedLeads.length;
