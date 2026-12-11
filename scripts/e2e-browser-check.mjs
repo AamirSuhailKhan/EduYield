@@ -185,8 +185,15 @@ async function stopChild(proc) {
 
 const browserExe = findBrowserExecutable();
 if (!browserExe) {
-  console.log(JSON.stringify({ ok: true, skipped: true, reason: 'No local Chrome/Edge binary found' }));
-  process.exit(0);
+  const strict = process.env.CI === 'true' || process.env.EDUYIELD_REQUIRE_BROWSER === 'true';
+  console.log(
+    JSON.stringify({
+      ok: !strict,
+      skipped: true,
+      reason: 'No local Chrome/Edge binary found. Set EDUYIELD_BROWSER_PATH to enable browser checks.',
+    }),
+  );
+  process.exit(strict ? 1 : 0);
 }
 
 const distIndex = path.resolve('dist/index.html');

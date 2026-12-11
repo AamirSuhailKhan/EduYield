@@ -2543,3 +2543,151 @@ test('HTTP /api/tenants/:id/onboarding persists checklist with optimistic versio
     assert.equal(reloadedJson.onboarding.items['0'], true);
   });
 });
+
+test('HTTP F1 lead intake rejects invalid money/enums and F2/F3 webhooks handle ledger collision & unreconciled notes', async () => {
+  const secret = 'whsec_f123_http_secret_123456';
+  await withServer(
+    async (baseUrl, store) => {
+      const { institute } = store.createInstitute({
+        ownerUserId: 'uid-owner-a',
+        ownerEmail: 'owner-a@inst.test',
+        ownerName: 'Owner A',
+        name: 'Validation Academy',
+        city: 'Pune',
+        segment: 'Coaching',
+      });
+
+      // F1: reject bad fee values and unknown enums cleanly with HTTP 400
+      for (const badBody of [
+        { feeValue: 'abc' },
+        { feeValue: -10 },
+        { feeValue: 100.005 },
+        { source: 'Billboard' },
+        { temperature: 'Boiling' },
+        { decisionMaker: 'Neighbor' },
+        { preferredLanguage: 'Martian' },
+      ]) {
+        const res = await fetch(`${baseUrl}/api/tenants/${institute.id}/leads`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+          body: JSON.stringify({
+            studentName: 'Aarav',
+            guardianName: 'Raj',
+            phone: '9876543001',
+            courseInterest: 'JEE',
+            ...badBody,
+          }),
+        });
+        assert.equal(res.status, 400, `Expected 400 for ${JSON.stringify(badBody)}`);
+      }
+      assert.equal(store.listLeads(institute.id).length, 0);
+
+      // F2 HTTP: manual entry of gateway paymentId followed by webhook with new event id returns 202 duplicate=true
+      const acc = store.addFeeAccount(
+        {
+          instituteId: institute.id,
+          studentName: 'Diya',
+          guardianName: 'Neha',
+          phone: '9876543002',
+          classBatch: 'Batch 1',
+          termLabel: 'Term 1',
+          totalFee: 40000,
+          concessionAmount: 0,
+          concessionReason: null,
+          concessionApprover: null,
+          paidAmount: 0,
+          dueDate: '2026-12-20',
+          daysOverdue: 0,
+          paymentMode: 'UPI',
+          reconciliationStatus: 'Pending',
+          autoPayEnrolled: false,
+          holdSensitive: false,
+          holdReason: null,
+          promiseStatus: 'None',
+          promiseDate: null,
+          promiseAmount: null,
+          preferredLanguage: 'Hindi',
+          cadenceStage: 'Manual review',
+          lastOutboundAt: null,
+        },
+        'uid-owner-a',
+        'Institution Owner',
+      );
+      store.recordPayment({
+        instituteId: institute.id,
+        accountId: acc.id,
+        amount: 10000,
+        mode: 'UPI',
+        reference: 'pay_manual_http_9',
+        source: 'manual',
+        actorUserId: 'uid-owner-a',
+        actorRole: 'Institution Owner',
+      });
+
+      const dupPayload = JSON.stringify({
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_manual_http_9',
+              amount: 1000000,
+              currency: 'INR',
+              status: 'captured',
+              notes: { instituteId: institute.id, accountId: acc.id },
+            },
+          },
+        },
+      });
+      const dupSig = createHmac('sha256', secret).update(dupPayload).digest('hex');
+      const dupWh = await fetch(`${baseUrl}/api/webhooks/razorpay`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-razorpay-signature': dupSig,
+          'x-razorpay-event-id': 'evt_f2_http',
+        },
+        body: dupPayload,
+      });
+      assert.equal(dupWh.status, 202);
+      const dupJson = (await dupWh.json()) as { accepted: boolean; duplicate: boolean; reconciled: boolean };
+      assert.equal(dupJson.accepted, true);
+      assert.equal(dupJson.duplicate, true);
+      assert.equal(store.listFeeAccounts(institute.id)[0].paidAmount, 10000);
+
+      // F3 HTTP: captured webhook with missing tenant notes returns explicit reconciliationReason
+      const unrecPayload = JSON.stringify({
+        event: 'payment.captured',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_orphan_1',
+              amount: 500000,
+              currency: 'INR',
+              status: 'captured',
+            },
+          },
+        },
+      });
+      const unrecSig = createHmac('sha256', secret).update(unrecPayload).digest('hex');
+      const unrecWh = await fetch(`${baseUrl}/api/webhooks/razorpay`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-razorpay-signature': unrecSig,
+          'x-razorpay-event-id': 'evt_f3_http',
+        },
+        body: unrecPayload,
+      });
+      assert.equal(unrecWh.status, 202);
+      const unrecJson = (await unrecWh.json()) as {
+        accepted: boolean;
+        reconciled: boolean;
+        reconciliationReason: string | null;
+      };
+      assert.equal(unrecJson.accepted, true);
+      assert.equal(unrecJson.reconciled, false);
+      assert.equal(unrecJson.reconciliationReason, 'missing_or_unknown_tenant_notes');
+    },
+    { enablePaymentWebhooks: true, razorpayWebhookSecret: secret },
+  );
+});

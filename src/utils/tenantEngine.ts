@@ -1053,6 +1053,15 @@ export class TenantDataStore {
       return { duplicate: false, intent: updatedIntent };
     }
 
+    const ledgerKey = createHash('sha256')
+      .update(`${params.instituteId}|${params.event.paymentId.trim().toUpperCase()}`)
+      .digest('hex');
+    if (this.payments.has(ledgerKey)) {
+      this.webhookIdempotency.add(params.event.idempotencyKey);
+      this.flush();
+      return { duplicate: true, receipt: this.payments.get(ledgerKey) };
+    }
+
     const result = this.recordPayment({
       instituteId: params.instituteId,
       accountId: params.accountId,

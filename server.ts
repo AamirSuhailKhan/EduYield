@@ -106,7 +106,10 @@ async function startServer() {
     );
   });
 
+  let shuttingDown = false;
   const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(JSON.stringify({ level: 'info', event: 'server_shutdown', signal }));
     server.close(() => {
       if (pgPool?.end) {

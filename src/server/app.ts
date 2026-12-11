@@ -1,5 +1,6 @@
 import express from 'express';
 import { buildProductionCsp } from './csp.ts';
+import { checkLeadIntakeFields } from '../utils/leadIntake.ts';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import {
   parseRazorpayWebhookPayload,
@@ -362,11 +363,25 @@ export function createApp(options: AppOptions = {}) {
         };
       }
 
+      const unreconciledCapture = normalized.status === 'captured' && !reconciledResult;
+      if (unreconciledCapture) {
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            event: 'webhook_captured_unreconciled',
+            provider: normalized.provider,
+            paymentId: normalized.paymentId,
+            reason: 'missing_or_unknown_tenant_notes',
+          }),
+        );
+      }
+
       res.status(202).json({
         accepted: true,
         reconciled: Boolean(reconciledResult?.receiptId),
         duplicate: Boolean(reconciledResult?.duplicate),
         intentStatus: reconciledResult?.intentStatus ?? null,
+        reconciliationReason: unreconciledCapture ? 'missing_or_unknown_tenant_notes' : null,
         event: {
           provider: normalized.provider,
           idempotencyKey: normalized.idempotencyKey,
@@ -803,6 +818,11 @@ export function createApp(options: AppOptions = {}) {
         res.status(403).json({ error: 'Branch scope mismatch for this user membership.' });
         return;
       }
+      const intake = checkLeadIntakeFields(body);
+      if (!intake.ok) {
+        res.status(400).json({ error: intake.error });
+        return;
+      }
       const lead = store.addLead(
         {
           instituteId: String(req.params.instituteId),
@@ -811,18 +831,18 @@ export function createApp(options: AppOptions = {}) {
           guardianName: cleanString(body.guardianName, 120),
           phone: cleanString(body.phone, 24),
           courseInterest: cleanString(body.courseInterest, 100),
-          source: body.source ?? 'Meta Ads',
+          source: intake.source,
           campaign: cleanString(body.campaign, 120) || 'Direct',
           stage: 'New',
-          temperature: body.temperature ?? 'Hot',
-          decisionMaker: body.decisionMaker ?? 'Parent',
+          temperature: intake.temperature,
+          decisionMaker: intake.decisionMaker,
           assignedTo: cleanString(body.assignedTo, 80) || 'Owner',
           firstContactedAt: null,
           responseMinutes: null,
           demoSlot: null,
-          feeValue: Number(body.feeValue ?? 0),
+          feeValue: intake.feeValue,
           lostReason: null,
-          preferredLanguage: body.preferredLanguage ?? 'Hindi',
+          preferredLanguage: intake.preferredLanguage,
           lastNote: cleanString(body.lastNote, 600),
         },
         actor.userId,
