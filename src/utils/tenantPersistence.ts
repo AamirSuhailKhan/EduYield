@@ -11,15 +11,19 @@ import type {
   ParentSupportRequest,
   PaymentIntentRecord,
   PersistedInstallmentPlan,
+  PersistedStageApprovalRequest,
+  PersistedSupportImpersonationGrant,
   PublicDemoRequest,
   RefundRecord,
   ServerPaymentReceipt,
+  SettlementReconciliationRecord,
   StaffInvitation,
   SupportTicketRecord,
   TenantOnboardingChecklist,
   TenantSubscriptionRecord,
 } from './tenantEngine.ts';
 import type { TenantMembership } from './rbac.ts';
+import { syncSnapshotToRelationalTables } from './postgresRelationalSync.ts';
 import type { FeeAccountRecord, Institute, LeadRecord, OperatorTask, TimelineInteraction } from './revenueLogic.ts';
 import type { WorkflowExecutionRecord, WorkflowRuleDefinition } from './workflowEngine.ts';
 
@@ -53,6 +57,9 @@ export interface TenantStoreSnapshot {
   courses?: CourseCatalogEntry[];
   instituteStatuses?: Array<[string, 'active' | 'suspended' | 'offboarding']>;
   onboardingChecklists?: Array<[string, TenantOnboardingChecklist]>;
+  stageApprovalRequests?: PersistedStageApprovalRequest[];
+  supportGrants?: PersistedSupportImpersonationGrant[];
+  settlementReconciliations?: SettlementReconciliationRecord[];
 }
 
 export interface BackupSnapshotMetadata {
@@ -242,11 +249,13 @@ export class JsonFileTenantPersistence implements TenantPersistenceAdapter {
 export class PostgresTenantPersistence {
   private readonly executor: SqlQueryExecutor;
   private readonly instanceKey: string;
+  private readonly relationalSync: boolean;
   private currentVersion = 0;
 
-  constructor(options: { executor: SqlQueryExecutor; instanceKey?: string }) {
+  constructor(options: { executor: SqlQueryExecutor; instanceKey?: string; relationalSync?: boolean }) {
     this.executor = options.executor;
     this.instanceKey = (options.instanceKey || 'primary').slice(0, 64);
+    this.relationalSync = options.relationalSync ?? process.env.ENABLE_RELATIONAL_SYNC === 'true';
   }
 
   getVersion(): number {
@@ -417,6 +426,9 @@ export class PostgresTenantPersistence {
              saved_at = NOW()`,
         [this.instanceKey, nextVersion, sha256, serialized],
       );
+      if (this.relationalSync) {
+        await syncSnapshotToRelationalTables(client, validated);
+      }
       return { sha256, version: nextVersion };
     });
 

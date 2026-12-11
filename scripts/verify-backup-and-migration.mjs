@@ -80,7 +80,7 @@ try {
 }
 
 // 2. Verify PostgreSQL migrations are non-destructive and transactional
-for (const fileName of ['001_initial_schema.sql', '002_remediation_tables.sql']) {
+for (const fileName of ['001_initial_schema.sql', '002_remediation_tables.sql', '003_durable_ops_and_epics.sql']) {
   const migrationSql = fs.readFileSync(path.resolve('docs/migrations', fileName), 'utf8');
   assert.match(migrationSql, /^BEGIN;/m);
   assert.match(migrationSql, /^COMMIT;/m);
