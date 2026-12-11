@@ -428,9 +428,10 @@ async function main() {
       `);
     };
 
-    // 5. Verify Governance shows PostgreSQL Backend Live
+    // 5. Verify Governance shows PostgreSQL Backend Live & Fail-Closed Production Safety Gates
     await switchTab('Governance');
     await waitBodyText('PostgreSQL Database (Transactional CAS)');
+    await waitBodyText('Production Safety Gates & External Blocker Status (Fail-Closed)');
     await shot(sessionId, '02_fullstack_governance_postgres');
 
     // 6. Admissions Desk: Add Lead -> Verify HTTP 409 Duplicate Phone Guard -> Log Timeline Note

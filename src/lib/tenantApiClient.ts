@@ -34,6 +34,21 @@ import type {
 } from '../utils/tenantEngine';
 import type { FeeInstallmentPlanItem } from '../utils/installmentEngine';
 import type { WorkflowExecutionRecord, WorkflowRuleDefinition } from '../utils/workflowEngine';
+import type {
+  LaunchBlockerId,
+  LaunchBlockerRecord,
+  LaunchGateAuditEntry,
+  LaunchGateStatus,
+  ProductionSafetyGateEvaluation,
+  PublicLaunchGateSummary,
+} from '../utils/launchGateRegistry';
+import type {
+  CommsChannelConfig,
+  MerchantPaymentConfig,
+  TenantDataClassification,
+} from '../utils/tenantEngine';
+import type { B2bCreditNote, B2bInvoiceDraft, TdsSectionCode } from '../utils/b2bBillingEngine';
+import type { TelemetryConfigSummary } from '../utils/telemetry';
 
 export class ApiRequestError extends Error {
   status: number;
@@ -701,5 +716,67 @@ export const tenantApi = {
     authedJson<{ jobId: string; deduplicated?: boolean }>(
       `/api/tenants/${encodeURIComponent(instituteId)}/jobs/sweep`,
       { method: 'POST', body: JSON.stringify({ queueName, processNow }) },
+    ),
+  getSafetyGates: (instituteId: string) =>
+    authedJson<{
+      dataClassification: TenantDataClassification;
+      safetyGates: ProductionSafetyGateEvaluation;
+      launchGates: PublicLaunchGateSummary[];
+      paymentConfig: MerchantPaymentConfig | null;
+      commsConfig: CommsChannelConfig | null;
+      telemetrySummary: TelemetryConfigSummary;
+    }>(`/api/tenants/${encodeURIComponent(instituteId)}/safety-gates`),
+  updateDataClassification: (instituteId: string, classification: TenantDataClassification) =>
+    authedJson<{ dataClassification: TenantDataClassification; safetyGates: ProductionSafetyGateEvaluation }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/data-classification`,
+      { method: 'PUT', body: JSON.stringify({ classification }) },
+    ),
+  listB2bBillingDrafts: (instituteId: string) =>
+    authedJson<{
+      drafts: B2bInvoiceDraft[];
+      creditNotes: B2bCreditNote[];
+      officialGstInvoicingAllowed: boolean;
+    }>(`/api/tenants/${encodeURIComponent(instituteId)}/billing/drafts`),
+  createB2bBillingDraft: (
+    instituteId: string,
+    payload: {
+      billingPeriod: string;
+      retainerPaise: number;
+      outcomeFeePaise: number;
+      outcomeNotes?: string;
+      sacCode?: string;
+      gstRatePercent?: number;
+      interStateIgst: boolean;
+      issuerGstin?: string;
+      recipientGstin?: string;
+      tdsSection?: TdsSectionCode;
+    },
+  ) =>
+    authedJson<{ draft: B2bInvoiceDraft }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/billing/drafts`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  listAdminLaunchGates: () =>
+    authedJson<{
+      gates: LaunchBlockerRecord[];
+      auditTrail: LaunchGateAuditEntry[];
+      telemetrySummary: TelemetryConfigSummary;
+    }>('/api/admin/launch-gates'),
+  updateAdminLaunchGate: (
+    blockerId: LaunchBlockerId,
+    payload: {
+      status: LaunchGateStatus;
+      responsibleOwner?: string;
+      reviewer?: string;
+      evidenceReference?: string;
+      reviewDateIso?: string;
+      expirationDateIso?: string | null;
+      remainingActions?: string[];
+      note?: string;
+    },
+  ) =>
+    authedJson<{ gate: LaunchBlockerRecord; auditEntry: LaunchGateAuditEntry }>(
+      `/api/admin/launch-gates/${encodeURIComponent(blockerId)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
     ),
 };

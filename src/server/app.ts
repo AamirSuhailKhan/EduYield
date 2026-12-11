@@ -20,6 +20,23 @@ import {
   ConfiguredTelephonyWebhookVerifier,
   verifyMetaHubSignature256,
 } from '../integrations/adapters.ts';
+import { ConfiguredEmailAdapter } from '../integrations/emailAdapter.ts';
+import {
+  buildB2bCreditNoteDesignOnly,
+  buildB2bInvoiceDraftDesignOnly,
+  exportB2bAccountingCsv,
+  type TdsSectionCode,
+} from '../utils/b2bBillingEngine.ts';
+import {
+  createDefaultLaunchGates,
+  evaluateProductionSafetyGates,
+  LAUNCH_BLOCKER_IDS,
+  LAUNCH_GATE_STATUSES,
+  sanitizeLaunchGatesForTenant,
+  transitionLaunchGate,
+  type LaunchBlockerId,
+  type LaunchGateStatus,
+} from '../utils/launchGateRegistry.ts';
 import { InMemoryDurableJobQueue, type DurableJobQueueBackend } from '../utils/durableJobQueue.ts';
 import { computeB2bGstQuoteDesignOnly, OfficialReceiptPdfRenderer } from '../utils/pdfReceipt.ts';
 import { asPaise } from '../utils/pilotSafety.ts';
@@ -212,6 +229,7 @@ export async function verifyFirebaseBearerToken(bearer: string): Promise<AccessC
 
 export function createApp(options: AppOptions = {}) {
   const store = options.store ?? new TenantDataStore();
+  store.ensureLaunchGatesInitialized(createDefaultLaunchGates());
   const verifyToken = options.verifyToken ?? verifyFirebaseBearerToken;
   const isProd = options.isProduction ?? process.env.NODE_ENV === 'production';
 
@@ -1344,10 +1362,27 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission((req) => (req.body?.mode === 'fees' ? 'fees:write' : 'leads:write')),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const requestedClassification =
+          req.body?.dataClassification === 'live_customer' ? 'live_customer' : store.getDataClassification(instituteId);
+        const safety = evaluateProductionSafetyGates({
+          gates: store.listLaunchGates(),
+          dataClassification: requestedClassification,
+        });
+        if (requestedClassification === 'live_customer' && !safety.realStudentDataOnboardingAllowed) {
+          res.status(403).json({
+            error:
+              'Real customer/minor student data onboarding is blocked until LB-01 (DPDP Legal Review) and LB-02 (Security/Incident Readiness) reach EXTERNALLY_VERIFIED.',
+            code: 'LAUNCH_GATE_BLOCKED',
+            blockers: ['LB-01', 'LB-02'],
+            safetyGates: safety,
+          });
+          return;
+        }
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const job = store.importCsvBatch({
-          instituteId: String(req.params.instituteId),
+          instituteId,
           mode: req.body?.mode === 'fees' ? 'fees' : 'leads',
           csvText: typeof req.body?.csvText === 'string' ? req.body.csvText : '',
           avgAdmissionValue: Number(req.body?.avgAdmissionValue ?? 0),
@@ -1834,6 +1869,54 @@ export function createApp(options: AppOptions = {}) {
     }
   });
 
+  app.patch('/api/tenants/:instituteId/dsar/correct', requireTenantPermission('dsar:delete'), (req, res) => {
+    try {
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const result = store.correctDsarSubject({
+        instituteId: String(req.params.instituteId),
+        phone: cleanString(req.body?.phone, 24),
+        studentName: typeof req.body?.studentName === 'string' ? cleanString(req.body.studentName, 120) : undefined,
+        guardianName: typeof req.body?.guardianName === 'string' ? cleanString(req.body.guardianName, 120) : undefined,
+        courseInterest:
+          typeof req.body?.courseInterest === 'string' ? cleanString(req.body.courseInterest, 100) : undefined,
+        reason: cleanString(req.body?.reason, 240),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'DSAR correction error.' });
+    }
+  });
+
+  app.patch(
+    '/api/tenants/:instituteId/refunds/:refundId',
+    requireTenantPermission('fees:refund_approve'),
+    (req, res) => {
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const status = req.body?.status === 'failed' ? 'failed' : req.body?.status === 'processed' ? 'processed' : null;
+        if (!status) {
+          res.status(400).json({ error: 'Refund status must be "processed" or "failed".' });
+          return;
+        }
+        const refund = store.transitionRefundStatus({
+          instituteId: String(req.params.instituteId),
+          refundId: String(req.params.refundId),
+          status,
+          reason: typeof req.body?.reason === 'string' ? cleanString(req.body.reason, 200) : undefined,
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.json({ refund });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Refund status transition error.' });
+      }
+    },
+  );
+
   app.post('/api/tenants/:instituteId/workflows/dry-run', requireTenantPermission('workflows:run'), (req, res) => {
     const channel = (['WhatsApp', 'SMS', 'Call'].includes(req.body?.channel) ? req.body.channel : 'WhatsApp') as
       | 'WhatsApp'
@@ -2000,6 +2083,31 @@ export function createApp(options: AppOptions = {}) {
       try {
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
+        const safety = evaluateProductionSafetyGates({
+          gates: store.listLaunchGates(),
+          dataClassification: store.getDataClassification(instituteId),
+        });
+        if (!safety.livePaymentsAllowed && !safety.livePaymentSandboxAllowed) {
+          res.status(403).json({
+            error:
+              'Live institution payment links require LB-03 merchant KYC external verification (or PAYMENT_SANDBOX_MODE=true for explicit sandbox testing).',
+            code: 'LAUNCH_GATE_BLOCKED',
+            blockers: ['LB-03'],
+          });
+          return;
+        }
+        if (safety.livePaymentsAllowed && process.env.PAYMENT_SANDBOX_MODE !== 'true') {
+          const merchantCfg = store.getPaymentMerchantConfig(instituteId);
+          if (!merchantCfg?.directSettlementVerified) {
+            res.status(403).json({
+              error:
+                'Direct institution settlement bank configuration must be verified for this institute before live payment links can be created.',
+              code: 'LAUNCH_GATE_BLOCKED',
+              blockers: ['LB-03'],
+            });
+            return;
+          }
+        }
         const amount = Number(req.body?.amount);
         const intent = store.createPaymentIntent({
           instituteId,
@@ -2370,6 +2478,333 @@ export function createApp(options: AppOptions = {}) {
       res.json({ quote });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to calculate quote.' });
+    }
+  });
+
+  // --- Central Production Safety Gates, Compliance Configs & B2B Billing Drafts (LB-01..LB-07) ---
+
+  app.get('/api/tenants/:instituteId/safety-gates', requireTenantPermission('tenant:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    const dataClassification = store.getDataClassification(instituteId);
+    const gates = store.listLaunchGates();
+    res.json({
+      dataClassification,
+      safetyGates: evaluateProductionSafetyGates({ gates, dataClassification }),
+      launchGates: sanitizeLaunchGatesForTenant(gates),
+      paymentConfig: store.getPaymentMerchantConfig(instituteId),
+      commsConfig: store.getCommsChannelConfig(instituteId),
+      telemetrySummary: telemetry.getTelemetryConfigSummary(),
+    });
+  });
+
+  app.put(
+    '/api/tenants/:instituteId/data-classification',
+    requireTenantPermission('tenant:manage'),
+    (req, res) => {
+      try {
+        const instituteId = String(req.params.instituteId);
+        const classification = req.body?.classification === 'live_customer' ? 'live_customer' : 'synthetic';
+        const safety = evaluateProductionSafetyGates({
+          gates: store.listLaunchGates(),
+          dataClassification: classification,
+        });
+        if (classification === 'live_customer' && !safety.realStudentDataOnboardingAllowed) {
+          res.status(403).json({
+            error:
+              'Cannot switch workspace to live_customer until LB-01 (DPDP Legal Review) and LB-02 (Security/Incident Readiness) are EXTERNALLY_VERIFIED.',
+            code: 'LAUNCH_GATE_BLOCKED',
+            blockers: ['LB-01', 'LB-02'],
+          });
+          return;
+        }
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const saved = store.setDataClassification({
+          instituteId,
+          classification,
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.json({
+          dataClassification: saved,
+          safetyGates: evaluateProductionSafetyGates({ gates: store.listLaunchGates(), dataClassification: saved }),
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update data classification.' });
+      }
+    },
+  );
+
+  app.put(
+    '/api/tenants/:instituteId/integrations/payment-config',
+    requireTenantPermission('tenant:manage'),
+    (req, res) => {
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const provider = req.body?.provider === 'cashfree' ? 'cashfree' : 'razorpay';
+        const sandboxMode = req.body?.sandboxMode !== false;
+        const safety = evaluateProductionSafetyGates({
+          gates: store.listLaunchGates(),
+          dataClassification: store.getDataClassification(String(req.params.instituteId)),
+        });
+        if (!sandboxMode && safety.effectiveStatuses['LB-03'] !== 'EXTERNALLY_VERIFIED') {
+          res.status(403).json({
+            error: 'Live non-sandbox merchant configuration requires LB-03 to reach EXTERNALLY_VERIFIED.',
+            code: 'LAUNCH_GATE_BLOCKED',
+            blockers: ['LB-03'],
+          });
+          return;
+        }
+        const config = store.setPaymentMerchantConfig({
+          instituteId: String(req.params.instituteId),
+          provider,
+          merchantId: cleanString(req.body?.merchantId, 80),
+          settlementAccountLast4: cleanString(req.body?.settlementAccountLast4, 10),
+          accountHolderName: cleanString(req.body?.accountHolderName, 120),
+          sandboxMode,
+          directSettlementVerified: Boolean(req.body?.directSettlementVerified),
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.json({ paymentConfig: config });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save payment merchant config.' });
+      }
+    },
+  );
+
+  app.put(
+    '/api/tenants/:instituteId/integrations/comms-config',
+    requireTenantPermission('tenant:manage'),
+    (req, res) => {
+      try {
+        const actor = res.locals.actor as AccessContext;
+        const membership = res.locals.membership as { role: string };
+        const config = store.setCommsChannelConfig({
+          instituteId: String(req.params.instituteId),
+          whatsappWabaId: cleanString(req.body?.whatsappWabaId, 80),
+          whatsappBspProvider: cleanString(req.body?.whatsappBspProvider, 60),
+          metaBusinessVerified: Boolean(req.body?.metaBusinessVerified),
+          traiDltPrincipalEntityId: cleanString(req.body?.traiDltPrincipalEntityId, 32),
+          smsHeader: cleanString(req.body?.smsHeader, 11),
+          verifiedEmailDomain: cleanString(req.body?.verifiedEmailDomain, 120),
+          emailFromAddress: cleanString(req.body?.emailFromAddress, 160),
+          actorUserId: actor.userId,
+          actorRole: membership.role,
+        });
+        res.json({ commsConfig: config });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save messaging config.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/tenants/:instituteId/comms/test-email',
+    requireTenantPermission('tenant:manage'),
+    async (req, res) => {
+      const instituteId = String(req.params.instituteId);
+      const safety = evaluateProductionSafetyGates({
+        gates: store.listLaunchGates(),
+        dataClassification: store.getDataClassification(instituteId),
+      });
+      const sandboxEmail = process.env.EMAIL_SANDBOX_MODE === 'true';
+      if (!safety.liveMessagingAllowed && !sandboxEmail) {
+        res.status(403).json({
+          error: 'Live Email dispatch blocked until LB-05 is EXTERNALLY_VERIFIED (or EMAIL_SANDBOX_MODE=true for sandbox testing).',
+          code: 'LAUNCH_GATE_BLOCKED',
+          blockers: ['LB-05'],
+        });
+        return;
+      }
+      const commsCfg = store.getCommsChannelConfig(instituteId);
+      const adapter = new ConfiguredEmailAdapter({
+        fromDomain: commsCfg?.verifiedEmailDomain || process.env.VERIFIED_EMAIL_DOMAIN,
+        fromAddress: commsCfg?.emailFromAddress || process.env.EMAIL_FROM_ADDRESS,
+        dryRunTransport: sandboxEmail,
+      });
+      const result = await adapter.sendEmail({
+        instituteId,
+        toEmail: cleanString(req.body?.toEmail, 160),
+        subject: cleanString(req.body?.subject, 160) || 'EduYield Transactional Notice',
+        templateKey: cleanString(req.body?.templateKey, 64) || 'receipt_confirmation',
+        variables: {},
+        isTransactionalReceipt: req.body?.isTransactionalReceipt !== false,
+      });
+      res.status(result.accepted ? 200 : 400).json(result);
+    },
+  );
+
+  app.get('/api/tenants/:instituteId/billing/drafts', requireTenantPermission('tenant:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    const safety = evaluateProductionSafetyGates({
+      gates: store.listLaunchGates(),
+      dataClassification: store.getDataClassification(instituteId),
+    });
+    res.json({
+      drafts: store.listB2bInvoiceDrafts(instituteId),
+      creditNotes: store.listB2bCreditNotes(instituteId),
+      officialGstInvoicingAllowed: safety.officialGstInvoicingAllowed,
+    });
+  });
+
+  app.post('/api/tenants/:instituteId/billing/drafts', requireTenantPermission('tenant:manage'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      const inst = store.getInstitute(instituteId);
+      if (!inst) {
+        res.status(404).json({ error: 'Institute not found.' });
+        return;
+      }
+      const safety = evaluateProductionSafetyGates({
+        gates: store.listLaunchGates(),
+        dataClassification: store.getDataClassification(instituteId),
+      });
+      if (req.body?.issueOfficialTaxInvoice === true && !safety.officialGstInvoicingAllowed) {
+        res.status(403).json({
+          error:
+            'Official B2B GST tax invoice issuance is blocked until ENABLE_B2B_BILLING=true and LB-04 (Chartered Accountant Tax Sign-off) reaches EXTERNALLY_VERIFIED.',
+          code: 'LAUNCH_GATE_BLOCKED',
+          blockers: ['LB-04'],
+        });
+        return;
+      }
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const tdsSection = (['194J', '194C', 'NONE'].includes(req.body?.tdsSection)
+        ? req.body.tdsSection
+        : 'NONE') as TdsSectionCode;
+      const draft = buildB2bInvoiceDraftDesignOnly(
+        {
+          instituteId,
+          instituteName: inst.name,
+          billingPeriod: cleanString(req.body?.billingPeriod, 24) || new Date().toISOString().slice(0, 7),
+          retainerPaise: Number(req.body?.retainerPaise ?? 0),
+          outcomeFeePaise: Number(req.body?.outcomeFeePaise ?? 0),
+          outcomeNotes: cleanString(req.body?.outcomeNotes, 240),
+          sacCode: cleanString(req.body?.sacCode, 12) || '998314',
+          gstRatePercent: typeof req.body?.gstRatePercent === 'number' ? req.body.gstRatePercent : 18,
+          interStateIgst: Boolean(req.body?.interStateIgst),
+          issuerGstin: cleanString(req.body?.issuerGstin, 20),
+          recipientGstin: cleanString(req.body?.recipientGstin, 20),
+          tdsSection,
+          tdsRatePercent: typeof req.body?.tdsRatePercent === 'number' ? req.body.tdsRatePercent : undefined,
+        },
+        {
+          actorUserId: actor.userId,
+          billingFlagEnabled: process.env.ENABLE_B2B_BILLING === 'true',
+          caTaxApprovalVerified: safety.officialGstInvoicingAllowed,
+        },
+      );
+      store.saveB2bInvoiceDraft(draft, actor.userId, membership.role);
+      res.status(201).json({ draft });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to build B2B billing draft.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/billing/credit-notes', requireTenantPermission('tenant:manage'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      const invoiceDraftId = cleanString(req.body?.invoiceDraftId, 120);
+      const invoice = store.getB2bInvoiceDraft(instituteId, invoiceDraftId);
+      if (!invoice) {
+        res.status(404).json({ error: 'Target B2B invoice draft not found.' });
+        return;
+      }
+      const safety = evaluateProductionSafetyGates({
+        gates: store.listLaunchGates(),
+        dataClassification: store.getDataClassification(instituteId),
+      });
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const creditNote = buildB2bCreditNoteDesignOnly({
+        invoice,
+        creditBasePaise: Number(req.body?.creditBasePaise ?? 0),
+        reason: cleanString(req.body?.reason, 240),
+        actorUserId: actor.userId,
+        billingFlagEnabled: process.env.ENABLE_B2B_BILLING === 'true',
+        caTaxApprovalVerified: safety.officialGstInvoicingAllowed,
+      });
+      store.saveB2bCreditNote(creditNote, actor.userId, membership.role);
+      res.status(201).json({ creditNote });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to build B2B credit note.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/billing/export.csv', requireTenantPermission('tenant:manage'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    const csv = exportB2bAccountingCsv({
+      drafts: store.listB2bInvoiceDrafts(instituteId),
+      creditNotes: store.listB2bCreditNotes(instituteId),
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="eduyield-b2b-accounting-${instituteId.slice(0, 24)}.csv"`);
+    res.send(csv);
+  });
+
+  app.get('/api/admin/launch-gates', async (req, res) => {
+    const actor = await requireSuperAdmin(req, res);
+    if (!actor) return;
+    res.json({
+      gates: store.listLaunchGates(),
+      auditTrail: store.listLaunchGateAuditTrail(),
+      telemetrySummary: telemetry.getTelemetryConfigSummary(),
+    });
+  });
+
+  app.put('/api/admin/launch-gates/:blockerId', async (req, res) => {
+    const actor = await requireSuperAdmin(req, res);
+    if (!actor) return;
+    const rawId = String(req.params.blockerId).toUpperCase();
+    if (!LAUNCH_BLOCKER_IDS.includes(rawId as LaunchBlockerId)) {
+      res.status(400).json({ error: `Unknown launch blocker ID: ${rawId}` });
+      return;
+    }
+    const nextStatus = String(req.body?.status || '').toUpperCase();
+    if (!LAUNCH_GATE_STATUSES.includes(nextStatus as LaunchGateStatus)) {
+      res.status(400).json({ error: `Unsupported launch gate status: ${nextStatus}` });
+      return;
+    }
+    try {
+      const gateMap = store.getLaunchGateMap();
+      const auditTrail = store.listLaunchGateAuditTrail();
+      const { updated, auditEntry } = transitionLaunchGate({
+        gates: gateMap,
+        auditTrail,
+        blockerId: rawId as LaunchBlockerId,
+        nextStatus: nextStatus as LaunchGateStatus,
+        actorUserId: actor.userId,
+        actorRole: 'EduYield Super Administrator',
+        actorMfaVerified: Boolean(actor.mfaVerified),
+        responsibleOwner: typeof req.body?.responsibleOwner === 'string' ? req.body.responsibleOwner : undefined,
+        reviewer: typeof req.body?.reviewer === 'string' ? req.body.reviewer : undefined,
+        evidenceReference: typeof req.body?.evidenceReference === 'string' ? req.body.evidenceReference : undefined,
+        reviewDateIso: typeof req.body?.reviewDateIso === 'string' ? req.body.reviewDateIso : undefined,
+        expirationDateIso:
+          req.body?.expirationDateIso === null || typeof req.body?.expirationDateIso === 'string'
+            ? req.body.expirationDateIso
+            : undefined,
+        remainingActions: Array.isArray(req.body?.remainingActions)
+          ? req.body.remainingActions.map(String)
+          : undefined,
+        note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+      });
+      store.saveLaunchGateUpdate(updated, auditEntry);
+      if (updated.status === 'REJECTED' || updated.status === 'EXPIRED') {
+        void telemetry.dispatchSecurityAlert({
+          severity: 'critical',
+          category: 'launch_gate_revocation',
+          summary: `${updated.blockerId} transitioned to ${updated.status} (note: ${auditEntry.note})`,
+          actorUserId: actor.userId,
+        });
+      }
+      res.json({ gate: updated, auditEntry });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update launch gate.' });
     }
   });
 

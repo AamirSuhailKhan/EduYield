@@ -170,6 +170,8 @@ export interface ParentSupportRequest {
   createdBy: string;
 }
 
+export type RefundStatus = 'requested' | 'processed' | 'failed';
+
 export interface RefundRecord {
   id: string;
   instituteId: string;
@@ -178,9 +180,42 @@ export interface RefundRecord {
   reason: string;
   reference: string;
   approvedBy: string;
+  status?: RefundStatus;
+  statusUpdatedAt?: string;
+  statusUpdatedBy?: string;
   createdAt: string;
   createdBy: string;
 }
+
+export type TenantDataClassification = 'synthetic' | 'live_customer';
+
+export interface MerchantPaymentConfig {
+  instituteId: string;
+  provider: 'razorpay' | 'cashfree';
+  merchantId: string;
+  settlementAccountLast4: string;
+  accountHolderName: string;
+  sandboxMode: boolean;
+  directSettlementVerified: boolean;
+  updatedAtIso: string;
+  updatedBy: string;
+}
+
+export interface CommsChannelConfig {
+  instituteId: string;
+  whatsappWabaId: string;
+  whatsappBspProvider: string;
+  metaBusinessVerified: boolean;
+  traiDltPrincipalEntityId: string;
+  smsHeader: string;
+  verifiedEmailDomain: string;
+  emailFromAddress: string;
+  updatedAtIso: string;
+  updatedBy: string;
+}
+
+export type B2bInvoiceDraftRecord = import('./b2bBillingEngine.ts').B2bInvoiceDraft;
+export type B2bCreditNoteRecord = import('./b2bBillingEngine.ts').B2bCreditNote;
 
 export interface SupportTicketRecord {
   id: string;
@@ -396,6 +431,13 @@ export class TenantDataStore {
   private stageApprovalRequests = new Map<string, PersistedStageApprovalRequest>();
   private supportGrants = new Map<string, PersistedSupportImpersonationGrant>();
   private settlementReconciliations = new Map<string, SettlementReconciliationRecord>();
+  private launchGates = new Map<string, import('./launchGateRegistry.ts').LaunchBlockerRecord>();
+  private launchGateAuditTrail: Array<import('./launchGateRegistry.ts').LaunchGateAuditEntry> = [];
+  private dataClassifications = new Map<string, TenantDataClassification>();
+  private merchantPaymentConfigs = new Map<string, MerchantPaymentConfig>();
+  private commsChannelConfigs = new Map<string, CommsChannelConfig>();
+  private b2bInvoiceDrafts = new Map<string, B2bInvoiceDraftRecord>();
+  private b2bCreditNotes = new Map<string, B2bCreditNoteRecord>();
   private readonly persistence?: TenantPersistenceAdapter;
 
   constructor(persistence?: TenantPersistenceAdapter) {
@@ -432,11 +474,25 @@ export class TenantDataStore {
       for (const req of loaded.stageApprovalRequests ?? []) this.stageApprovalRequests.set(req.id, req);
       for (const grant of loaded.supportGrants ?? []) this.supportGrants.set(grant.grantId, grant);
       for (const settle of loaded.settlementReconciliations ?? []) this.settlementReconciliations.set(settle.id, settle);
+      for (const lg of loaded.launchGates ?? []) this.launchGates.set(lg.blockerId, lg);
+      this.launchGateAuditTrail = [...(loaded.launchGateAuditTrail ?? [])];
+      for (const [k, dc] of loaded.dataClassifications ?? []) this.dataClassifications.set(k, dc);
+      for (const [k, mpc] of loaded.merchantPaymentConfigs ?? []) this.merchantPaymentConfigs.set(k, mpc);
+      for (const [k, ccc] of loaded.commsChannelConfigs ?? []) this.commsChannelConfigs.set(k, ccc);
+      for (const inv of loaded.b2bInvoiceDrafts ?? []) this.b2bInvoiceDrafts.set(inv.id, inv);
+      for (const cn of loaded.b2bCreditNotes ?? []) this.b2bCreditNotes.set(cn.id, cn);
     }
   }
 
   exportSnapshot(): TenantStoreSnapshot {
     return {
+      launchGates: Array.from(this.launchGates.values()),
+      launchGateAuditTrail: [...this.launchGateAuditTrail],
+      dataClassifications: Array.from(this.dataClassifications.entries()),
+      merchantPaymentConfigs: Array.from(this.merchantPaymentConfigs.entries()),
+      commsChannelConfigs: Array.from(this.commsChannelConfigs.entries()),
+      b2bInvoiceDrafts: Array.from(this.b2bInvoiceDrafts.values()),
+      b2bCreditNotes: Array.from(this.b2bCreditNotes.values()),
       version: 1,
       savedAt: new Date().toISOString(),
       institutes: Array.from(this.institutes.values()),
@@ -497,6 +553,7 @@ export class TenantDataStore {
       sizeBytes: meta.sizeBytes,
       sha256: meta.sha256,
       savedAt: meta.savedAt,
+      encrypted: Boolean(process.env.EDUYIELD_BACKUP_ENCRYPTION_KEY?.trim()),
     };
   }
 
@@ -2116,6 +2173,7 @@ export class TenantDataStore {
     reason: string;
     reference: string;
     approvedBy: string;
+    status?: RefundStatus;
     actorUserId: string;
     actorRole: string;
   }): { account: FeeAccountRecord; refund: RefundRecord } {
@@ -2159,6 +2217,9 @@ export class TenantDataStore {
       reason: cleanReason,
       reference: cleanRef,
       approvedBy: cleanApprover,
+      status: params.status ?? 'processed',
+      statusUpdatedAt: nowIso,
+      statusUpdatedBy: params.actorUserId,
       createdAt: nowIso,
       createdBy: params.actorUserId,
     };
@@ -3332,6 +3393,318 @@ export class TenantDataStore {
 
     this.flush();
     return { duplicate: false, optedOut, consentUpdated: optedOut };
+  }
+
+  ensureLaunchGatesInitialized(defaults: Array<import('./launchGateRegistry.ts').LaunchBlockerRecord>) {
+    let changed = false;
+    for (const def of defaults) {
+      if (!this.launchGates.has(def.blockerId)) {
+        this.launchGates.set(def.blockerId, def);
+        changed = true;
+      }
+    }
+    if (changed && this.launchGates.size === defaults.length && this.launchGateAuditTrail.length === 0) {
+      // Initialized cleanly in memory; persisted alongside next tenant mutation
+    }
+  }
+
+  listLaunchGates(): Array<import('./launchGateRegistry.ts').LaunchBlockerRecord> {
+    return Array.from(this.launchGates.values()).sort((a, b) => a.blockerId.localeCompare(b.blockerId));
+  }
+
+  getLaunchGateMap(): Map<import('./launchGateRegistry.ts').LaunchBlockerId, import('./launchGateRegistry.ts').LaunchBlockerRecord> {
+    return new Map(this.launchGates) as Map<
+      import('./launchGateRegistry.ts').LaunchBlockerId,
+      import('./launchGateRegistry.ts').LaunchBlockerRecord
+    >;
+  }
+
+  listLaunchGateAuditTrail(): Array<import('./launchGateRegistry.ts').LaunchGateAuditEntry> {
+    return [...this.launchGateAuditTrail];
+  }
+
+  saveLaunchGateUpdate(
+    updated: import('./launchGateRegistry.ts').LaunchBlockerRecord,
+    auditEntry: import('./launchGateRegistry.ts').LaunchGateAuditEntry,
+  ) {
+    this.launchGates.set(updated.blockerId, updated);
+    this.launchGateAuditTrail.unshift(auditEntry);
+    if (this.launchGateAuditTrail.length > 500) {
+      this.launchGateAuditTrail.length = 500;
+    }
+    this.logAudit({
+      instituteId: 'platform',
+      actorUserId: auditEntry.changedByUserId,
+      actorRole: 'EduYield Super Administrator',
+      action: 'platform.launch_gate_updated',
+      targetType: 'launchGate',
+      targetId: updated.blockerId,
+      summary: `${updated.blockerId} transitioned ${auditEntry.fromStatus} -> ${auditEntry.toStatus} (Reviewer: ${auditEntry.reviewer || 'unassigned'}).`,
+    });
+    this.flush();
+  }
+
+  getDataClassification(instituteId: string): TenantDataClassification {
+    return this.dataClassifications.get(instituteId) ?? 'synthetic';
+  }
+
+  setDataClassification(params: {
+    instituteId: string;
+    classification: TenantDataClassification;
+    actorUserId: string;
+    actorRole: string;
+  }): TenantDataClassification {
+    if (!this.institutes.has(params.instituteId)) {
+      throw new Error('Institute not found.');
+    }
+    this.dataClassifications.set(params.instituteId, params.classification);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'tenant.data_classification_updated',
+      targetType: 'institute',
+      targetId: params.instituteId,
+      summary: `Set workspace data classification to ${params.classification}.`,
+    });
+    this.flush();
+    return params.classification;
+  }
+
+  correctDsarSubject(params: {
+    instituteId: string;
+    phone: string;
+    studentName?: string;
+    guardianName?: string;
+    courseInterest?: string;
+    reason: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { updatedLeads: number; updatedFeeAccounts: number } {
+    const digits = normalizeIndianMobile(params.phone);
+    if (!digits) throw new Error('Valid 10-digit Indian mobile number required for DSAR correction.');
+    const cleanReason = params.reason.trim().slice(0, 240);
+    if (cleanReason.length < 4) throw new Error('A correction reason (min 4 characters) is required for audit trail.');
+    const cleanStudent = params.studentName?.trim().slice(0, 120);
+    const cleanGuardian = params.guardianName?.trim().slice(0, 120);
+    const cleanCourse = params.courseInterest?.trim().slice(0, 100);
+    if (!cleanStudent && !cleanGuardian && !cleanCourse) {
+      throw new Error('Provide at least one corrected field (studentName, guardianName, or courseInterest).');
+    }
+
+    let updatedLeads = 0;
+    for (const [id, lead] of this.leads.entries()) {
+      if (lead.instituteId === params.instituteId && lead.phone.replace(/\D/g, '').slice(-10) === digits) {
+        this.leads.set(id, {
+          ...lead,
+          studentName: cleanStudent || lead.studentName,
+          guardianName: cleanGuardian || lead.guardianName,
+          courseInterest: cleanCourse || lead.courseInterest,
+          lastNote: `DSAR correction applied: ${cleanReason}`,
+        });
+        updatedLeads += 1;
+      }
+    }
+
+    let updatedFeeAccounts = 0;
+    for (const [id, acc] of this.feeAccounts.entries()) {
+      if (acc.instituteId === params.instituteId && acc.phone.replace(/\D/g, '').slice(-10) === digits) {
+        this.feeAccounts.set(id, {
+          ...acc,
+          studentName: cleanStudent || acc.studentName,
+          guardianName: cleanGuardian || acc.guardianName,
+        });
+        updatedFeeAccounts += 1;
+      }
+    }
+
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'privacy.dsar_corrected',
+      targetType: 'guardian_phone',
+      targetId: `***${digits.slice(-4)}`,
+      summary: `Corrected ${updatedLeads} lead(s) and ${updatedFeeAccounts} fee account(s): ${cleanReason}`,
+    });
+    this.flush();
+    return { updatedLeads, updatedFeeAccounts };
+  }
+
+  getPaymentMerchantConfig(instituteId: string): MerchantPaymentConfig | null {
+    return this.merchantPaymentConfigs.get(instituteId) ?? null;
+  }
+
+  setPaymentMerchantConfig(params: {
+    instituteId: string;
+    provider: 'razorpay' | 'cashfree';
+    merchantId: string;
+    settlementAccountLast4: string;
+    accountHolderName: string;
+    sandboxMode: boolean;
+    directSettlementVerified: boolean;
+    actorUserId: string;
+    actorRole: string;
+  }): MerchantPaymentConfig {
+    if (!this.institutes.has(params.instituteId)) throw new Error('Institute not found.');
+    const merchantId = params.merchantId.trim().slice(0, 80);
+    const last4 = params.settlementAccountLast4.replace(/\D/g, '').slice(-4);
+    const holder = params.accountHolderName.trim().slice(0, 120);
+    if (merchantId.length < 4 || last4.length !== 4 || holder.length < 3) {
+      throw new Error('Valid provider merchantId, 4-digit settlement account suffix, and legal holder name required.');
+    }
+    const cfg: MerchantPaymentConfig = {
+      instituteId: params.instituteId,
+      provider: params.provider,
+      merchantId,
+      settlementAccountLast4: last4,
+      accountHolderName: holder,
+      sandboxMode: Boolean(params.sandboxMode),
+      directSettlementVerified: Boolean(params.directSettlementVerified),
+      updatedAtIso: new Date().toISOString(),
+      updatedBy: params.actorUserId,
+    };
+    this.merchantPaymentConfigs.set(params.instituteId, cfg);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'integrations.payment_merchant_updated',
+      targetType: 'paymentConfig',
+      targetId: params.instituteId,
+      summary: `Configured ${cfg.provider} merchant ${cfg.merchantId} (Direct A/C ***${cfg.settlementAccountLast4}, sandbox=${cfg.sandboxMode}).`,
+    });
+    this.flush();
+    return cfg;
+  }
+
+  transitionRefundStatus(params: {
+    instituteId: string;
+    refundId: string;
+    status: 'processed' | 'failed';
+    reason?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): RefundRecord {
+    const existing = this.refunds.get(params.refundId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Refund record not found in tenant.');
+    }
+    const current = existing.status ?? 'processed';
+    if (current === params.status) {
+      return existing;
+    }
+    if (current === 'processed' && params.status === 'failed') {
+      throw new Error('Processed refunds cannot move backward to failed; record an explicit adjustment instead.');
+    }
+    const updated: RefundRecord = {
+      ...existing,
+      status: params.status,
+      statusUpdatedAt: new Date().toISOString(),
+      statusUpdatedBy: params.actorUserId,
+    };
+    this.refunds.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'fee.refund_status_updated',
+      targetType: 'refund',
+      targetId: existing.id,
+      summary: `Updated refund ${existing.reference} status ${current} -> ${params.status}${params.reason ? ` (${params.reason.slice(0, 120)})` : ''}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  getCommsChannelConfig(instituteId: string): CommsChannelConfig | null {
+    return this.commsChannelConfigs.get(instituteId) ?? null;
+  }
+
+  setCommsChannelConfig(params: {
+    instituteId: string;
+    whatsappWabaId?: string;
+    whatsappBspProvider?: string;
+    metaBusinessVerified: boolean;
+    traiDltPrincipalEntityId?: string;
+    smsHeader?: string;
+    verifiedEmailDomain?: string;
+    emailFromAddress?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): CommsChannelConfig {
+    if (!this.institutes.has(params.instituteId)) throw new Error('Institute not found.');
+    const cfg: CommsChannelConfig = {
+      instituteId: params.instituteId,
+      whatsappWabaId: (params.whatsappWabaId || '').trim().slice(0, 80),
+      whatsappBspProvider: (params.whatsappBspProvider || 'unconfigured').trim().slice(0, 60),
+      metaBusinessVerified: Boolean(params.metaBusinessVerified),
+      traiDltPrincipalEntityId: (params.traiDltPrincipalEntityId || '').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 32),
+      smsHeader: (params.smsHeader || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 11),
+      verifiedEmailDomain: (params.verifiedEmailDomain || '').trim().toLowerCase().slice(0, 120),
+      emailFromAddress: (params.emailFromAddress || '').trim().toLowerCase().slice(0, 160),
+      updatedAtIso: new Date().toISOString(),
+      updatedBy: params.actorUserId,
+    };
+    this.commsChannelConfigs.set(params.instituteId, cfg);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'integrations.comms_config_updated',
+      targetType: 'commsConfig',
+      targetId: params.instituteId,
+      summary: `Updated messaging config (MetaVerified=${cfg.metaBusinessVerified}, DLT=${cfg.traiDltPrincipalEntityId || 'unset'}, EmailDomain=${cfg.verifiedEmailDomain || 'unset'}).`,
+    });
+    this.flush();
+    return cfg;
+  }
+
+  listB2bInvoiceDrafts(instituteId: string): B2bInvoiceDraftRecord[] {
+    return Array.from(this.b2bInvoiceDrafts.values())
+      .filter((d) => d.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.createdAtIso) - Date.parse(a.createdAtIso));
+  }
+
+  getB2bInvoiceDraft(instituteId: string, draftId: string): B2bInvoiceDraftRecord | null {
+    const found = this.b2bInvoiceDrafts.get(draftId);
+    return found && found.instituteId === instituteId ? found : null;
+  }
+
+  saveB2bInvoiceDraft(draft: B2bInvoiceDraftRecord, actorUserId: string, actorRole: string): B2bInvoiceDraftRecord {
+    this.b2bInvoiceDrafts.set(draft.id, draft);
+    this.logAudit({
+      instituteId: draft.instituteId,
+      actorUserId,
+      actorRole,
+      action: 'billing.b2b_draft_created',
+      targetType: 'b2bInvoiceDraft',
+      targetId: draft.id,
+      summary: `Created ${draft.status} document ${draft.draftNumber} (Net ₹${(draft.netPayableAfterTdsPaise / 100).toFixed(2)}).`,
+    });
+    this.flush();
+    return draft;
+  }
+
+  listB2bCreditNotes(instituteId: string): B2bCreditNoteRecord[] {
+    return Array.from(this.b2bCreditNotes.values())
+      .filter((c) => c.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.createdAtIso) - Date.parse(a.createdAtIso));
+  }
+
+  saveB2bCreditNote(note: B2bCreditNoteRecord, actorUserId: string, actorRole: string): B2bCreditNoteRecord {
+    this.b2bCreditNotes.set(note.id, note);
+    this.logAudit({
+      instituteId: note.instituteId,
+      actorUserId,
+      actorRole,
+      action: 'billing.b2b_credit_note_created',
+      targetType: 'b2bCreditNote',
+      targetId: note.id,
+      summary: `Created ${note.status} credit note ${note.creditNoteNumber} (Total ₹${(note.totalCreditPaise / 100).toFixed(2)}).`,
+    });
+    this.flush();
+    return note;
   }
 
   private logAudit(entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) {

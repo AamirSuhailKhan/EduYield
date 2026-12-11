@@ -1,13 +1,18 @@
-import { createHash } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { LaunchBlockerRecord, LaunchGateAuditEntry } from './launchGateRegistry.ts';
 import type {
   AcademicSessionRecord,
   AuditLogEntry,
+  B2bCreditNoteRecord,
+  B2bInvoiceDraftRecord,
   BranchRecord,
+  CommsChannelConfig,
   ConsentRecord,
   CourseCatalogEntry,
   ImportJobRecord,
+  MerchantPaymentConfig,
   ParentSupportRequest,
   PaymentIntentRecord,
   PersistedInstallmentPlan,
@@ -19,6 +24,7 @@ import type {
   SettlementReconciliationRecord,
   StaffInvitation,
   SupportTicketRecord,
+  TenantDataClassification,
   TenantOnboardingChecklist,
   TenantSubscriptionRecord,
 } from './tenantEngine.ts';
@@ -60,6 +66,13 @@ export interface TenantStoreSnapshot {
   stageApprovalRequests?: PersistedStageApprovalRequest[];
   supportGrants?: PersistedSupportImpersonationGrant[];
   settlementReconciliations?: SettlementReconciliationRecord[];
+  launchGates?: LaunchBlockerRecord[];
+  launchGateAuditTrail?: LaunchGateAuditEntry[];
+  dataClassifications?: Array<[string, TenantDataClassification]>;
+  merchantPaymentConfigs?: Array<[string, MerchantPaymentConfig]>;
+  commsChannelConfigs?: Array<[string, CommsChannelConfig]>;
+  b2bInvoiceDrafts?: B2bInvoiceDraftRecord[];
+  b2bCreditNotes?: B2bCreditNoteRecord[];
 }
 
 export interface BackupSnapshotMetadata {
@@ -68,6 +81,7 @@ export interface BackupSnapshotMetadata {
   sizeBytes: number;
   sha256: string;
   savedAt: string;
+  encrypted?: boolean;
 }
 
 export interface BackupEnvelope {
@@ -76,6 +90,74 @@ export interface BackupEnvelope {
   label: string;
   sha256: string;
   snapshot: TenantStoreSnapshot;
+}
+
+export interface EncryptedBackupEnvelope {
+  version: 2;
+  encrypted: true;
+  cipher: 'aes-256-gcm';
+  createdAt: string;
+  label: string;
+  sha256: string;
+  iv: string;
+  authTag: string;
+  ciphertext: string;
+}
+
+type AnyBackupEnvelope = BackupEnvelope | EncryptedBackupEnvelope;
+
+function deriveBackupKey(secret: string): Buffer {
+  return scryptSync(secret, 'eduyield-backup-aes256-v1', 32);
+}
+
+function encryptBackupEnvelope(params: {
+  createdAt: string;
+  label: string;
+  sha256: string;
+  snapshot: TenantStoreSnapshot;
+  secret: string;
+}): EncryptedBackupEnvelope {
+  const key = deriveBackupKey(params.secret);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(params.snapshot), 'utf8');
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return {
+    version: 2,
+    encrypted: true,
+    cipher: 'aes-256-gcm',
+    createdAt: params.createdAt,
+    label: params.label,
+    sha256: params.sha256,
+    iv: iv.toString('base64'),
+    authTag: authTag.toString('base64'),
+    ciphertext: ciphertext.toString('base64'),
+  };
+}
+
+function decryptBackupEnvelope(envelope: EncryptedBackupEnvelope, secret: string): BackupEnvelope {
+  if (!secret || secret.length < 16) {
+    throw new Error('EDUYIELD_BACKUP_ENCRYPTION_KEY (min 16 chars) is required to restore an encrypted backup.');
+  }
+  if (envelope.cipher !== 'aes-256-gcm' || !envelope.iv || !envelope.authTag || !envelope.ciphertext) {
+    throw new Error('Invalid encrypted EduYield backup envelope.');
+  }
+  const key = deriveBackupKey(secret);
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(envelope.authTag, 'base64'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(envelope.ciphertext, 'base64')),
+    decipher.final(),
+  ]).toString('utf8');
+  const snapshot = JSON.parse(decrypted) as TenantStoreSnapshot;
+  return {
+    version: 1,
+    createdAt: envelope.createdAt,
+    label: envelope.label,
+    sha256: envelope.sha256,
+    snapshot,
+  };
 }
 
 export interface SqlPoolClient {
@@ -192,13 +274,25 @@ export class JsonFileTenantPersistence implements TenantPersistenceAdapter {
     fs.mkdirSync(backupDir, { recursive: true });
     const name = `backup-${safeTs}-${cleanLabel}.json`;
     const filePath = path.join(backupDir, name);
-    const envelope: BackupEnvelope = {
-      version: 1,
-      createdAt,
-      label: cleanLabel,
-      sha256,
-      snapshot: validated,
-    };
+    const encryptionKey = process.env.EDUYIELD_BACKUP_ENCRYPTION_KEY?.trim();
+    if (encryptionKey && encryptionKey.length < 16) {
+      throw new Error('EDUYIELD_BACKUP_ENCRYPTION_KEY must be at least 16 characters when configured.');
+    }
+    const envelope: AnyBackupEnvelope = encryptionKey
+      ? encryptBackupEnvelope({
+          createdAt,
+          label: cleanLabel,
+          sha256,
+          snapshot: validated,
+          secret: encryptionKey,
+        })
+      : {
+          version: 1,
+          createdAt,
+          label: cleanLabel,
+          sha256,
+          snapshot: validated,
+        };
     const tmpPath = `${filePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(envelope, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmpPath, filePath);
@@ -228,7 +322,11 @@ export class JsonFileTenantPersistence implements TenantPersistenceAdapter {
   restoreFromBackupFile(backupFilePath: string): TenantStoreSnapshot {
     const resolved = path.resolve(backupFilePath);
     const raw = fs.readFileSync(resolved, 'utf8');
-    const envelope = JSON.parse(raw) as BackupEnvelope;
+    const parsed = JSON.parse(raw) as AnyBackupEnvelope;
+    const envelope: BackupEnvelope =
+      parsed && 'version' in parsed && parsed.version === 2
+        ? decryptBackupEnvelope(parsed, process.env.EDUYIELD_BACKUP_ENCRYPTION_KEY?.trim() || '')
+        : (parsed as BackupEnvelope);
     if (!envelope || envelope.version !== 1 || !envelope.snapshot || typeof envelope.sha256 !== 'string') {
       throw new Error('Invalid EduYield backup envelope.');
     }

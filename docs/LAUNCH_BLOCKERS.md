@@ -1,13 +1,13 @@
-# EduYield — External Launch Blockers (Non-Code & Third-Party Gates)
+# EduYield External Launch Blockers (`LB-01` – `LB-07`)
 
-> **Compliance Boundary Rule:** Software safeguards in this repository **do not confer legal compliance** and must never be treated as approved sign-off. Every item below requires explicit external execution, registration, or qualified professional review before production onboarding of real student, guardian, or institutional financial data.
+> All items below remain **`OPEN`** or **`TECHNICALLY_PREPARED`** (never externally verified) until genuine third-party sign-off or pilot evidence is attached. See [`docs/compliance/EXTERNAL_APPROVAL_REGISTER.md`](file:///C:/Users/aamir/OneDrive/Desktop/Seatly/docs/compliance/EXTERNAL_APPROVAL_REGISTER.md) for the complete dependency matrix and fail-closed API enforcement rules.
 
-| ID | Category | Blocker Description | Owner | Evidence | Status |
-| --- | --- | --- | --- | --- | --- |
-| **LB-01** | Legal & Privacy | DPDP Act counsel sign-off on Data Processing Agreement (`DPA`), Data Fiduciary (`Institution`) vs. Data Processor (`EduYield`) roles, verifiable parental consent for students under 18, and retention schedule balancing 8-year statutory financial records against unconverted lead purge. | | | `open` |
-| **LB-02** | Security & Incident | Formal CERT-In & DPDP breach-notification SLA review, designated Grievance Officer / legal escalation contacts, and off-box disaster restore sign-off. | | | `open` |
-| **LB-03** | Financial & RBI | Razorpay or Cashfree merchant KYC completion verifying **direct settlement into the institution's bank account** (zero pooled-funds / payment-aggregator custody by EduYield). | | | `open` |
-| **LB-04** | Tax & Accounting | Chartered Accountant validation of GST invoicing, SaaS retainer vs. outcome-fee tax treatment, and TDS workflows before generating live B2B invoices. | | | `open` |
-| **LB-05** | Telecom & Messaging | Meta Business Verification, official WhatsApp BSP onboarding & approved template IDs, plus TRAI DLT Principal Entity, headers, and template registration. | | | `open` |
-| **LB-06** | Market Research | Supply the missing **Completed EduYield Deep Research report** or replace unverified market/competitor pricing assumptions with primary cited research. | | | `open` |
-| **LB-07** | Commercial Pilots | Execute founder discovery interviews, 20 mystery-shop audits, and first controlled 30-day paid pilots using [`docs/PILOT_TEMPLATES.md`](./PILOT_TEMPLATES.md). | | | `open` |
+| ID | Blocker | Status | Owner | Evidence |
+|---|---|---|---|---|
+| `LB-01` | DPDP legal counsel sign-off on MSA, DPA (Fiduciary/Processor), Privacy Policy, Terms, Guardian Consent (`<18`), Retention (8-year ledger vs. unconverted lead purge), Deletion, Children's Policy, Subprocessor Register, DSAR SOPs | `TECHNICALLY_PREPARED` | | |
+| `LB-02` | CERT-In (6h) & DPDP breach-notification SLA review, Grievance Officer appointment, Mumbai (`asia-south1`) off-site encrypted backup target, and live Postgres timed restore drill | `TECHNICALLY_PREPARED` | | |
+| `LB-03` | Razorpay / Cashfree merchant KYC per customer institution verifying direct bank settlement + sandbox webhook & UTR test | `TECHNICALLY_PREPARED` | | |
+| `LB-04` | Chartered Accountant sign-off on GST SAC code (`998314`), CGST/SGST vs. IGST invoicing, Section 194J/194C TDS, and EduYield vs. tuition ledger separation | `TECHNICALLY_PREPARED` | | |
+| `LB-05` | Meta Business Verification, official WhatsApp BSP onboarding, TRAI DLT Principal Entity + sender headers + templates, and Email SPF/DKIM verification | `TECHNICALLY_PREPARED` | | |
+| `LB-06` | Supply missing EduYield Deep Research report or replace assumptions via `>= 10` primary discovery interviews, permissioned audits, and pricing survey | `OPEN` | | |
+| `LB-07` | Execute controlled 30-day pilot with signed pilot agreement (post `LB-01`/`LB-02`), pre-pilot baseline capture, weekly reports, and honest attribution review | `OPEN` | | |

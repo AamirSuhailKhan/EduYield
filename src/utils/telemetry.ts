@@ -156,6 +156,81 @@ export class TelemetryTracker {
   listRecentErrors(): SafeErrorReport[] {
     return [...this.recentErrors];
   }
+
+  getTelemetryConfigSummary(): TelemetryConfigSummary {
+    return {
+      sentryConfigured: Boolean(this.sentryDsn),
+      alertWebhookConfigured: Boolean(process.env.ERROR_ALERT_WEBHOOK_URL?.trim()),
+      encryptedBackupsConfigured: Boolean(process.env.EDUYIELD_BACKUP_ENCRYPTION_KEY?.trim()),
+      offsiteBackupConfigured: Boolean(
+        process.env.EDUYIELD_OFFSITE_BACKUP_DIR?.trim() || process.env.EDUYIELD_BACKUP_BUCKET_URI?.trim(),
+      ),
+    };
+  }
+
+  async dispatchSecurityAlert(params: {
+    severity: 'warning' | 'critical';
+    category: string;
+    summary: string;
+    actorUserId?: string;
+    instituteId?: string;
+  }): Promise<{ dispatched: boolean; alert: SecurityAlertRecord }> {
+    const cleanSummary = redactLogText(params.summary).slice(0, 320);
+    const alert: SecurityAlertRecord = {
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      severity: params.severity,
+      category: params.category.slice(0, 80),
+      summary: cleanSummary,
+      instituteId: params.instituteId?.slice(0, 80),
+      dispatched: false,
+    };
+
+    const rawWebhook = process.env.ERROR_ALERT_WEBHOOK_URL?.trim();
+    if (rawWebhook) {
+      try {
+        const parsed = new URL(rawWebhook);
+        const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+        if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) {
+          const resp = await fetch(parsed.toString(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              service: 'eduyield-ops',
+              severity: alert.severity,
+              category: alert.category,
+              summary: alert.summary,
+              instituteId: alert.instituteId,
+              timestamp: alert.timestamp,
+            }),
+            signal: AbortSignal.timeout(2500),
+          });
+          alert.dispatched = resp.ok;
+        }
+      } catch {
+        alert.dispatched = false;
+      }
+    }
+
+    return { dispatched: alert.dispatched, alert };
+  }
+}
+
+export interface TelemetryConfigSummary {
+  sentryConfigured: boolean;
+  alertWebhookConfigured: boolean;
+  encryptedBackupsConfigured: boolean;
+  offsiteBackupConfigured: boolean;
+}
+
+export interface SecurityAlertRecord {
+  id: string;
+  timestamp: string;
+  severity: 'warning' | 'critical';
+  category: string;
+  summary: string;
+  instituteId?: string;
+  dispatched: boolean;
 }
 
 export function attachTelemetryMiddleware(

@@ -51,8 +51,14 @@ import {
   PlatformAdminSummary,
   PublicDemoRequest,
   SupportTicketRecord,
+  type TenantDataClassification,
   TenantSubscriptionRecord,
 } from '../utils/tenantEngine';
+import type {
+  LaunchBlockerRecord,
+  ProductionSafetyGateEvaluation,
+  PublicLaunchGateSummary,
+} from '../utils/launchGateRegistry';
 
 interface GovernanceViewProps {
   institute: Institute;
@@ -157,6 +163,10 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     dryRun: boolean;
   } | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
+  const [safetyEvaluation, setSafetyEvaluation] = useState<ProductionSafetyGateEvaluation | null>(null);
+  const [publicLaunchGates, setPublicLaunchGates] = useState<PublicLaunchGateSummary[]>([]);
+  const [adminLaunchGates, setAdminLaunchGates] = useState<LaunchBlockerRecord[]>([]);
+  const [dataClassification, setDataClassification] = useState<TenantDataClassification>('synthetic');
   const isSuperAdminRef = useRef(false);
   const [govLoading, setGovLoading] = useState(false);
   const [govError, setGovError] = useState<string | null>(null);
@@ -205,7 +215,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     setGovLoading(true);
     setGovError(null);
     try {
-      const [mRes, bRes, sRes, cRes, impRes, tktRes, subRes, crsRes, gRes] = await Promise.all([
+      const [mRes, bRes, sRes, cRes, impRes, tktRes, subRes, crsRes, gRes, sgRes] = await Promise.all([
         tenantApi.listMembers(tenantId),
         tenantApi.listBranches(tenantId),
         tenantApi.listSessions(tenantId),
@@ -215,6 +225,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         tenantApi.getSubscription(tenantId),
         tenantApi.listCourses(tenantId),
         tenantApi.listSupportGrants(tenantId).catch(() => ({ grants: [] as PersistedSupportImpersonationGrant[] })),
+        tenantApi.getSafetyGates(tenantId).catch(() => null),
       ]);
       setMembers(mRes.members);
       setBranches(bRes.branches);
@@ -225,6 +236,11 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
       setSupportGrants(gRes.grants);
       setSubscription(subRes.subscription);
       setCourses(crsRes.courses);
+      if (sgRes) {
+        setSafetyEvaluation(sgRes.safetyGates);
+        setPublicLaunchGates(sgRes.launchGates);
+        setDataClassification(sgRes.dataClassification);
+      }
       try {
         const [aRes, pRes] = await Promise.all([
           tenantApi.listAuditLogs(tenantId),
@@ -240,22 +256,26 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         setAdminSummary(null);
         setAdminDemoRequests([]);
         setAdminBackups([]);
+        setAdminLaunchGates([]);
         setAdminNotice('Platform Super Admin console requires MFA-verified Super Administrator access.');
       } else {
         try {
-          const [admRes, demoRes, backupRes] = await Promise.all([
+          const [admRes, demoRes, backupRes, lgRes] = await Promise.all([
             tenantApi.getAdminOverview(),
             tenantApi.listAdminDemoRequests(),
             tenantApi.listAdminBackups(),
+            tenantApi.listAdminLaunchGates(),
           ]);
           setAdminSummary(admRes.summary);
           setAdminDemoRequests(demoRes.requests);
           setAdminBackups(backupRes.backups);
+          setAdminLaunchGates(lgRes.gates);
           setAdminNotice(null);
         } catch (admErr) {
           setAdminSummary(null);
           setAdminDemoRequests([]);
           setAdminBackups([]);
+          setAdminLaunchGates([]);
           setAdminNotice(admErr instanceof Error ? admErr.message : 'Platform Super Admin access requires MFA.');
         }
       }
@@ -1600,6 +1620,95 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                   </span>
                   <span className="font-mono-num text-[11px] text-slate-400 shrink-0">
                     {new Date(log.createdAt).toLocaleTimeString('en-IN')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {!isDemo && activeServerTenantId && safetyEvaluation && (
+          <div className="border-t border-slate-100 pt-4 space-y-3" data-testid="safety-gates-panel">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-800">
+                  Production Safety Gates &amp; External Blocker Status (Fail-Closed)
+                </div>
+                <p className="text-xs text-slate-500">
+                  Sensitive external actions stay locked until LB-01..LB-07 pass external verification. Data mode:{' '}
+                  <strong className="uppercase">{dataClassification}</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void tenantApi
+                    .updateDataClassification(
+                      activeServerTenantId,
+                      dataClassification === 'synthetic' ? 'live_customer' : 'synthetic',
+                    )
+                    .then((res) => {
+                      setDataClassification(res.dataClassification);
+                      setSafetyEvaluation(res.safetyGates);
+                      setGovNotice(`Workspace data mode set to ${res.dataClassification}.`);
+                    })
+                    .catch((err) => setGovError(err instanceof Error ? err.message : 'Blocked by fail-closed gate.'))
+                }
+                className="px-2.5 py-1.5 text-[11px] font-medium border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap self-start sm:self-center"
+              >
+                {dataClassification === 'synthetic'
+                  ? 'Verify Live Customer Onboarding Gate'
+                  : 'Switch Back to Synthetic Mode'}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              {[
+                {
+                  label: 'Real Student Onboarding',
+                  allowed: safetyEvaluation.realStudentDataOnboardingAllowed,
+                  gate: 'LB-01 + LB-02',
+                },
+                {
+                  label: 'Live Payment Settlement',
+                  allowed: safetyEvaluation.livePaymentsAllowed,
+                  gate: 'LB-03 + KYC',
+                },
+                {
+                  label: 'Live WhatsApp / SMS / Email',
+                  allowed: safetyEvaluation.liveMessagingAllowed,
+                  gate: 'LB-05 BSP/DLT',
+                },
+                {
+                  label: 'Official GST Tax Invoices',
+                  allowed: safetyEvaluation.officialGstInvoicingAllowed,
+                  gate: 'LB-04 CA Sign-off',
+                },
+              ].map((cap) => (
+                <div key={cap.label} className="p-2.5 rounded-lg border border-slate-200 bg-[#F8F9FB]">
+                  <div className="font-semibold text-slate-800">{cap.label}</div>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        cap.allowed
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border border-amber-200'
+                      }`}
+                    >
+                      {cap.allowed ? 'Approved' : 'Blocked (Fail-Closed)'}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500">{cap.gate}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+              {(adminLaunchGates.length > 0 ? adminLaunchGates : publicLaunchGates).map((g) => (
+                <div key={g.blockerId} className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                  <div>
+                    <strong className="font-mono text-slate-900">{g.blockerId}</strong> ·{' '}
+                    <span className="text-slate-700">{g.category}</span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-100 text-slate-700 self-start sm:self-center">
+                    {'effectiveStatus' in g ? g.effectiveStatus : g.status}
                   </span>
                 </div>
               ))}
