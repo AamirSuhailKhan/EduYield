@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Send } from 'lucide-react';
 import {
   computeFeeDue,
@@ -29,6 +29,15 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
   onAddNote,
 }) => {
   const [noteInput, setNoteInput] = useState('');
+
+  useEffect(() => {
+    if (!lead && !feeAccount) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lead, feeAccount, onClose]);
 
   if (!lead && !feeAccount) return null;
 
@@ -67,6 +76,9 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="timeline-drawer-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 bg-slate-900/35 flex justify-end"
     >
       <div className="bg-white w-full max-w-md h-full border-l border-slate-200 flex flex-col shadow-2xl">

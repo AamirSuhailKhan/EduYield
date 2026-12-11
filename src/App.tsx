@@ -1797,13 +1797,13 @@ function EduYieldWorkspace() {
             aria-label="Workspace navigation"
             className="ey-mobile-sidebar relative z-10 w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200"
           >
-            <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
+            <div className="h-16 w-full px-4 border-b border-slate-200 flex items-center justify-between gap-3">
               <Brand />
               <button
                 type="button"
                 aria-label="Close navigation menu"
                 onClick={() => setMobileNavOpen(false)}
-                className="p-2 text-slate-600"
+                className="p-2 text-slate-600 rounded-lg hover:bg-slate-100 shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1908,7 +1908,8 @@ function EduYieldWorkspace() {
               <button
                 type="button"
                 onClick={handleSignIn}
-                disabled={!cloudConfigured || saving}
+                disabled={saving}
+                title={!cloudConfigured ? 'Preview sign-in & parent access options (configure Firebase for live cloud sync)' : undefined}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5" />
