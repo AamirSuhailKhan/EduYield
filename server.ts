@@ -4,19 +4,67 @@ import fs from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApp, logSafeError } from './src/server/app.ts';
-import { validateServerEnvConfig } from './src/utils/serverSecurity.ts';
+import { resolveProductionPersistenceConfig, validateServerEnvConfig } from './src/utils/serverSecurity.ts';
 import { TenantDataStore } from './src/utils/tenantEngine.ts';
-import { JsonFileTenantPersistence } from './src/utils/tenantPersistence.ts';
+import {
+  createPostgresSnapshotAdapter,
+  JsonFileTenantPersistence,
+  PostgresTenantPersistence,
+  type SqlQueryExecutor,
+  type TenantPersistenceAdapter,
+} from './src/utils/tenantPersistence.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const runtimeConfig = validateServerEnvConfig(process.env);
+  const persistenceConfig = resolveProductionPersistenceConfig(process.env);
   const PORT = runtimeConfig.port;
 
-  const dataFile = process.env.EDUYIELD_DATA_FILE || path.join(__dirname, '.data', 'eduyield-tenants.json');
-  const persistence = new JsonFileTenantPersistence(dataFile);
+  let persistence: TenantPersistenceAdapter;
+  let pgPool: (SqlQueryExecutor & { end?: () => Promise<void> }) | null = null;
+
+  if (persistenceConfig.mode === 'postgres' && persistenceConfig.databaseUrl) {
+    const pgModuleName = 'pg';
+    const pgMod = (await import(pgModuleName).catch(() => null)) as {
+      Pool?: new (opts: { connectionString: string }) => SqlQueryExecutor & { end?: () => Promise<void> };
+    } | null;
+    if (!pgMod?.Pool) {
+      throw new Error(
+        'DATABASE_URL is configured, but the "pg" package is not installed yet (pending dependency approval). Install "pg" or set ALLOW_FILE_PERSISTENCE=true only for temporary local debugging.',
+      );
+    }
+    pgPool = new pgMod.Pool({ connectionString: persistenceConfig.databaseUrl });
+    const pgPersistence = new PostgresTenantPersistence({
+      executor: pgPool,
+      instanceKey: process.env.EDUYIELD_PG_INSTANCE_KEY || 'primary',
+    });
+    const migrationFiles = ['001_initial_schema.sql', '002_remediation_tables.sql']
+      .map((file) => {
+        const fullPath = path.resolve(__dirname, 'docs', 'migrations', file);
+        return fs.existsSync(fullPath) ? { version: file, sql: fs.readFileSync(fullPath, 'utf8') } : null;
+      })
+      .filter((entry): entry is { version: string; sql: string } => entry !== null);
+    await pgPersistence.applyMigrations(migrationFiles);
+    const bridge = createPostgresSnapshotAdapter(pgPersistence);
+    await bridge.hydrate();
+    persistence = bridge;
+  } else {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn(
+        JSON.stringify({
+          level: 'warn',
+          event: 'production_file_persistence_override_warning',
+          message:
+            'UNSAFE PRODUCTION OVERRIDE: Running single-file JSON persistence because ALLOW_FILE_PERSISTENCE=true is set. Configure DATABASE_URL for multi-instance deployment.',
+        }),
+      );
+    }
+    const dataFile = process.env.EDUYIELD_DATA_FILE || path.join(__dirname, '.data', 'eduyield-tenants.json');
+    persistence = new JsonFileTenantPersistence(dataFile);
+  }
+
   const store = new TenantDataStore(persistence);
   const app = createApp({ store });
 
@@ -58,7 +106,16 @@ async function startServer() {
 
   const shutdown = (signal: string) => {
     console.log(JSON.stringify({ level: 'info', event: 'server_shutdown', signal }));
-    server.close(() => process.exit(0));
+    server.close(() => {
+      if (pgPool?.end) {
+        pgPool
+          .end()
+          .catch(() => undefined)
+          .finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
     setTimeout(() => process.exit(1), 5000).unref();
   };
   process.on('SIGINT', () => shutdown('SIGINT'));

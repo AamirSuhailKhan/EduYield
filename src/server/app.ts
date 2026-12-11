@@ -1911,7 +1911,17 @@ export function createApp(options: AppOptions = {}) {
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });
   });
-  app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (error && typeof error === 'object' && 'statusCode' in error) {
+      const statusCode = (error as { statusCode?: unknown }).statusCode;
+      if (statusCode === 409) {
+        res.status(409).json({
+          error: error instanceof Error ? error.message : 'Write conflict. Reload and retry.',
+          code: 'code' in error ? (error as { code?: unknown }).code : 'SNAPSHOT_VERSION_CONFLICT',
+        });
+        return;
+      }
+    }
     res.status(400).json({ error: 'Invalid request body' });
   });
 

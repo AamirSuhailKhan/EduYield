@@ -79,11 +79,13 @@ try {
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
 
-// 2. Verify PostgreSQL baseline migration is non-destructive and transactional
-const migrationSql = fs.readFileSync(path.resolve('docs/migrations/001_initial_schema.sql'), 'utf8');
-assert.match(migrationSql, /^BEGIN;/m);
-assert.match(migrationSql, /^COMMIT;/m);
-assert.doesNotMatch(migrationSql.replace(/^--.*$/gm, ''), /\b(DROP\s+TABLE|TRUNCATE)\b/i);
+// 2. Verify PostgreSQL migrations are non-destructive and transactional
+for (const fileName of ['001_initial_schema.sql', '002_remediation_tables.sql']) {
+  const migrationSql = fs.readFileSync(path.resolve('docs/migrations', fileName), 'utf8');
+  assert.match(migrationSql, /^BEGIN;/m);
+  assert.match(migrationSql, /^COMMIT;/m);
+  assert.doesNotMatch(migrationSql.replace(/^--.*$/gm, ''), /\b(DROP\s+TABLE|TRUNCATE)\b/i);
+}
 
 // 3. Verify Firestore indexes JSON structure
 const indexes = JSON.parse(fs.readFileSync(path.resolve('firestore.indexes.json'), 'utf8'));

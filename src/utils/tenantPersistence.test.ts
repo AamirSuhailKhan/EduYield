@@ -4,11 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHmac } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../server/app.ts';
 import type { AccessContext } from './rbac.ts';
 import { TenantDataStore } from './tenantEngine.ts';
-import { JsonFileTenantPersistence, PostgresTenantPersistence, type SqlQueryExecutor } from './tenantPersistence.ts';
+import {
+  JsonFileTenantPersistence,
+  PostgresTenantPersistence,
+  SnapshotVersionConflictError,
+  type SqlQueryExecutor,
+} from './tenantPersistence.ts';
 
 const TOKENS: Record<string, AccessContext> = {
   'tok-owner': { userId: 'uid-owner', email: 'owner@school.test', emailVerified: true },
@@ -255,38 +261,106 @@ test('JsonFileTenantPersistence backup/restore & HTTP /api/admin/backups enforce
   }
 });
 
-test('PostgresTenantPersistence initializes schema non-destructively and verifies JSONB SHA-256 integrity', async () => {
+test('PostgresTenantPersistence enforces transactional version CAS, idempotent migrations, and SHA-256 integrity', async () => {
   const rows = new Map<string, { version: number; sha256: string; snapshot_json: string }>();
+  const migrations = new Map<string, string>();
   const executedSql: string[] = [];
-  const fakePool: SqlQueryExecutor = {
-    async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []) {
-      executedSql.push(sql);
-      if (/INSERT INTO eduyield_state_snapshots/i.test(sql)) {
-        const [id, version, sha256, serialized] = params as [string, number, string, string];
-        rows.set(id, { version, sha256, snapshot_json: serialized });
-        return { rows: [] as T[] };
-      }
-      if (/SELECT version, sha256, snapshot_json FROM eduyield_state_snapshots/i.test(sql)) {
-        const [id] = params as [string];
-        const found = rows.get(id);
-        return { rows: (found ? [found] : []) as T[] };
-      }
-      return { rows: [] as T[] };
-    },
-  };
 
-  const pgPersistence = new PostgresTenantPersistence({ executor: fakePool, instanceKey: 'pilot-mumbai' });
+  function createTransactionalExecutor(): SqlQueryExecutor {
+    return {
+      async connect() {
+        let txStage = new Map<string, { version: number; sha256: string; snapshot_json: string }>();
+        let txMigrations = new Map<string, string>();
+        let inTx = false;
+        const exec = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => {
+          executedSql.push(sql);
+          if (/^BEGIN$/i.test(sql.trim())) {
+            inTx = true;
+            txStage = new Map(Array.from(rows.entries(), ([k, v]) => [k, { ...v }]));
+            txMigrations = new Map(migrations);
+            return { rows: [] as T[] };
+          }
+          if (/^COMMIT$/i.test(sql.trim())) {
+            rows.clear();
+            for (const [k, v] of txStage) rows.set(k, v);
+            migrations.clear();
+            for (const [k, v] of txMigrations) migrations.set(k, v);
+            inTx = false;
+            return { rows: [] as T[] };
+          }
+          if (/^ROLLBACK$/i.test(sql.trim())) {
+            inTx = false;
+            return { rows: [] as T[] };
+          }
+          const activeRows = inTx ? txStage : rows;
+          const activeMigrations = inTx ? txMigrations : migrations;
+          if (/SELECT version, checksum FROM eduyield_schema_migrations/i.test(sql)) {
+            return {
+              rows: Array.from(activeMigrations.entries(), ([version, checksum]) => ({ version, checksum })) as T[],
+            };
+          }
+          if (/INSERT INTO eduyield_schema_migrations/i.test(sql)) {
+            const [version, checksum] = params as [string, string];
+            activeMigrations.set(version, checksum);
+            return { rows: [] as T[] };
+          }
+          if (/SELECT version FROM eduyield_state_snapshots/i.test(sql)) {
+            const [id] = params as [string];
+            const found = activeRows.get(id);
+            return { rows: (found ? [{ version: found.version }] : []) as T[] };
+          }
+          if (/INSERT INTO eduyield_state_snapshots/i.test(sql)) {
+            const [id, version, sha256, serialized] = params as [string, number, string, string];
+            activeRows.set(id, { version, sha256, snapshot_json: serialized });
+            return { rows: [] as T[] };
+          }
+          if (/SELECT version, sha256, snapshot_json FROM eduyield_state_snapshots/i.test(sql)) {
+            const [id] = params as [string];
+            const found = activeRows.get(id);
+            return { rows: (found ? [found] : []) as T[] };
+          }
+          return { rows: [] as T[] };
+        };
+        return {
+          query: exec,
+          release() {},
+        };
+      },
+      async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []) {
+        const client = await this.connect!();
+        return client.query<T>(sql, params);
+      },
+    };
+  }
+
+  const fakePool = createTransactionalExecutor();
+  const writerA = new PostgresTenantPersistence({ executor: fakePool, instanceKey: 'pilot-mumbai' });
+  const writerB = new PostgresTenantPersistence({ executor: fakePool, instanceKey: 'pilot-mumbai' });
+
   await assert.rejects(
-    () => pgPersistence.initializeRelationalSchema('DROP TABLE tenants;'),
+    () => writerA.initializeRelationalSchema('DROP TABLE tenants;'),
     /Destructive SQL/,
   );
 
-  const migrationSql = fs.readFileSync(path.resolve('docs/migrations/001_initial_schema.sql'), 'utf8');
-  await pgPersistence.initializeRelationalSchema(migrationSql);
-  assert.ok(executedSql.some((s) => /CREATE TABLE IF NOT EXISTS eduyield_state_snapshots/i.test(s)));
+  const sql001 = fs.readFileSync(path.resolve('docs/migrations/001_initial_schema.sql'), 'utf8');
+  const sql002 = fs.readFileSync(path.resolve('docs/migrations/002_remediation_tables.sql'), 'utf8');
+  const firstMigrate = await writerA.applyMigrations([
+    { version: '001_initial_schema.sql', sql: sql001 },
+    { version: '002_remediation_tables.sql', sql: sql002 },
+  ]);
+  assert.deepEqual(firstMigrate.applied, ['001_initial_schema.sql', '002_remediation_tables.sql']);
+  assert.deepEqual(firstMigrate.skipped, []);
 
-  const store = new TenantDataStore();
-  store.createInstitute({
+  // Re-running identical migrations skips cleanly without re-executing DDL
+  const secondMigrate = await writerA.applyMigrations([
+    { version: '001_initial_schema.sql', sql: sql001 },
+    { version: '002_remediation_tables.sql', sql: sql002 },
+  ]);
+  assert.deepEqual(secondMigrate.applied, []);
+  assert.deepEqual(secondMigrate.skipped, ['001_initial_schema.sql', '002_remediation_tables.sql']);
+
+  const storeA = new TenantDataStore();
+  const createdA = storeA.createInstitute({
     ownerUserId: 'uid-pg-1',
     ownerEmail: 'pg@school.test',
     ownerName: 'PG Owner',
@@ -294,14 +368,105 @@ test('PostgresTenantPersistence initializes schema non-destructively and verifie
     city: 'Mumbai',
     segment: 'School',
   });
-  const saved = await pgPersistence.saveAsync(store.exportSnapshot());
-  assert.equal(saved.sha256.length, 64);
+  const savedV1 = await writerA.saveAsync(storeA.exportSnapshot());
+  assert.equal(savedV1.version, 1);
+  assert.equal(savedV1.sha256.length, 64);
 
-  const reloaded = await pgPersistence.loadAsync();
-  assert.equal(reloaded?.institutes[0].name, 'Cloud SQL School');
+  // Simulate second instance loading v1 before A writes v2
+  const loadedB = await writerB.loadAsync();
+  assert.equal(loadedB?.institutes[0].name, 'Cloud SQL School');
+
+  storeA.addLead(
+    {
+      instituteId: createdA.institute.id,
+      studentName: 'Instance A Lead',
+      guardianName: 'Guardian A',
+      phone: '9876500001',
+      courseInterest: 'Class 6',
+      source: 'Walk-in QR',
+      campaign: 'Walk-in Desk',
+      stage: 'New',
+      temperature: 'Warm',
+      decisionMaker: 'Parent',
+      assignedTo: 'Counsellor',
+      firstContactedAt: null,
+      responseMinutes: null,
+      demoSlot: null,
+      feeValue: 45000,
+      lostReason: null,
+      preferredLanguage: 'English',
+      lastNote: 'Enquired at gate.',
+    },
+    'uid-pg-1',
+    'Institution Owner',
+  );
+  const savedV2 = await writerA.saveAsync(storeA.exportSnapshot());
+  assert.equal(savedV2.version, 2);
+
+  // Stale writerB write loses CAS race and must throw 409 without overwriting A's lead
+  await assert.rejects(
+    () => writerB.saveAsync(loadedB!),
+    (err: unknown) =>
+      err instanceof SnapshotVersionConflictError &&
+      err.statusCode === 409 &&
+      err.expectedVersion === 1 &&
+      err.actualVersion === 2,
+  );
+  assert.equal((await writerB.loadAsync())!.leads.length, 1);
+
+  // After reloading latest state, writerB retries and succeeds at version 3 preserving both updates
+  const refreshedB = await writerB.loadAsync();
+  assert.ok(refreshedB);
+  const storeB = new TenantDataStore({
+    load: () => refreshedB,
+    save: () => undefined,
+  });
+  storeB.addLead(
+    {
+      instituteId: createdA.institute.id,
+      studentName: 'Instance B Lead',
+      guardianName: 'Guardian B',
+      phone: '9876500002',
+      courseInterest: 'Class 7',
+      source: 'Google Ads',
+      campaign: 'Search 2026',
+      stage: 'New',
+      temperature: 'Hot',
+      decisionMaker: 'Parent',
+      assignedTo: 'Counsellor',
+      firstContactedAt: null,
+      responseMinutes: null,
+      demoSlot: null,
+      feeValue: 50000,
+      lostReason: null,
+      preferredLanguage: 'Hindi',
+      lastNote: 'Online callback.',
+    },
+    'uid-pg-1',
+    'Institution Owner',
+  );
+  const savedV3 = await writerB.saveAsync(storeB.exportSnapshot());
+  assert.equal(savedV3.version, 3);
+  assert.equal((await writerA.loadAsync())!.leads.length, 2);
 
   // Corrupt stored JSON without updating hash -> fail closed
   const corrupted = rows.get('pilot-mumbai')!;
   corrupted.snapshot_json = corrupted.snapshot_json.replace('Cloud SQL School', 'Hacked School');
-  await assert.rejects(() => pgPersistence.loadAsync(), /SHA-256 integrity mismatch/);
+  await assert.rejects(() => writerA.loadAsync(), /SHA-256 integrity mismatch/);
+});
+
+test('server.ts refuses to boot in NODE_ENV=production without DATABASE_URL or ALLOW_FILE_PERSISTENCE=true', () => {
+  const tsxCli = path.resolve('node_modules/tsx/dist/cli.mjs');
+  const res = spawnSync(process.execPath, [tsxCli, path.resolve('server.ts')], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      DATABASE_URL: '',
+      ALLOW_FILE_PERSISTENCE: '',
+    },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.notEqual(res.status, 0);
+  assert.match(`${res.stdout}\n${res.stderr}`, /DATABASE_URL is required|Production startup refused/);
 });

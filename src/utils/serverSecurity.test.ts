@@ -4,6 +4,7 @@ import { createHmac } from 'node:crypto';
 import {
   parseRazorpayWebhookPayload,
   redactLogText,
+  resolveProductionPersistenceConfig,
   screenTextForPii,
   validateServerEnvConfig,
   verifyHmacSha256Signature,
@@ -106,5 +107,22 @@ test('validateServerEnvConfig rejects missing/placeholder secrets when sensitive
     paymentWebhooksEnabled: true,
     superAdminConfigured: true,
     legacyFirestoreFallback: false,
+  });
+
+  assert.throws(
+    () => validateServerEnvConfig({ NODE_ENV: 'production' }),
+    /DATABASE_URL is required/,
+  );
+  assert.throws(
+    () => resolveProductionPersistenceConfig({ NODE_ENV: 'production', DATABASE_URL: 'mysql://localhost/db' }),
+    /postgresql:\/\//,
+  );
+  assert.deepEqual(
+    resolveProductionPersistenceConfig({ NODE_ENV: 'production', DATABASE_URL: 'postgresql://user:pass@db.local:5432/eduyield' }),
+    { mode: 'postgres', databaseUrl: 'postgresql://user:pass@db.local:5432/eduyield', allowFileFallback: false },
+  );
+  assert.deepEqual(resolveProductionPersistenceConfig({ NODE_ENV: 'production', ALLOW_FILE_PERSISTENCE: 'true' }), {
+    mode: 'file',
+    allowFileFallback: true,
   });
 });

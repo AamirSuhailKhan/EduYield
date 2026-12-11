@@ -178,11 +178,53 @@ export function validateServerEnvConfig(env: Record<string, string | undefined>)
   const legacyFirestoreFallback =
     env.LEGACY_FIRESTORE_FALLBACK === 'true' || env.VITE_LEGACY_FIRESTORE_FALLBACK === 'true';
 
+  if (env.NODE_ENV === 'production') {
+    resolveProductionPersistenceConfig(env);
+  }
+
   return {
     port,
     aiEnabled,
     paymentWebhooksEnabled,
     superAdminConfigured,
     legacyFirestoreFallback,
+  };
+}
+
+export interface PersistenceConfigSummary {
+  mode: 'postgres' | 'file';
+  databaseUrl?: string;
+  allowFileFallback: boolean;
+}
+
+/**
+ * Enforces B2 production persistence rules: NODE_ENV=production requires DATABASE_URL
+ * unless ALLOW_FILE_PERSISTENCE=true is explicitly set for temporary debugging.
+ */
+export function resolveProductionPersistenceConfig(
+  env: Record<string, string | undefined>,
+): PersistenceConfigSummary {
+  const databaseUrl = env.DATABASE_URL?.trim();
+  if (databaseUrl) {
+    if (isPlaceholderSecret(databaseUrl) || !/^postgres(ql)?:\/\//i.test(databaseUrl)) {
+      throw new Error('DATABASE_URL must be a valid non-placeholder postgresql:// connection string.');
+    }
+    return {
+      mode: 'postgres',
+      databaseUrl,
+      allowFileFallback: false,
+    };
+  }
+
+  const allowFileFallback = env.ALLOW_FILE_PERSISTENCE === 'true';
+  if (env.NODE_ENV === 'production' && !allowFileFallback) {
+    throw new Error(
+      'Production startup refused: DATABASE_URL is required in NODE_ENV=production unless ALLOW_FILE_PERSISTENCE=true is explicitly set.',
+    );
+  }
+
+  return {
+    mode: 'file',
+    allowFileFallback,
   };
 }

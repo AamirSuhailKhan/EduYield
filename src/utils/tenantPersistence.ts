@@ -69,8 +69,33 @@ export interface BackupEnvelope {
   snapshot: TenantStoreSnapshot;
 }
 
+export interface SqlPoolClient {
+  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  release?(): void | Promise<void>;
+}
+
 export interface SqlQueryExecutor {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  connect?(): Promise<SqlPoolClient>;
+}
+
+export interface SqlMigrationFile {
+  version: string;
+  sql: string;
+}
+
+export class SnapshotVersionConflictError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'SNAPSHOT_VERSION_CONFLICT';
+  readonly expectedVersion: number;
+  readonly actualVersion: number;
+
+  constructor(expectedVersion: number, actualVersion: number) {
+    super(`Snapshot version conflict: expected revision ${expectedVersion}, found ${actualVersion}.`);
+    this.name = 'SnapshotVersionConflictError';
+    this.expectedVersion = expectedVersion;
+    this.actualVersion = actualVersion;
+  }
 }
 
 export interface TenantPersistenceAdapter {
@@ -197,21 +222,54 @@ export class JsonFileTenantPersistence implements TenantPersistenceAdapter {
 export class PostgresTenantPersistence {
   private readonly executor: SqlQueryExecutor;
   private readonly instanceKey: string;
+  private currentVersion = 0;
 
   constructor(options: { executor: SqlQueryExecutor; instanceKey?: string }) {
     this.executor = options.executor;
     this.instanceKey = (options.instanceKey || 'primary').slice(0, 64);
   }
 
+  getVersion(): number {
+    return this.currentVersion;
+  }
+
+  private async withTransaction<T>(fn: (client: SqlPoolClient) => Promise<T>): Promise<T> {
+    const client: SqlPoolClient = this.executor.connect ? await this.executor.connect() : this.executor;
+    let rolledBack = false;
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      if (!rolledBack) {
+        rolledBack = true;
+        await client.query('ROLLBACK').catch(() => undefined);
+      }
+      throw err;
+    } finally {
+      if (client.release) {
+        await client.release();
+      }
+    }
+  }
+
   async ensureSnapshotTable(): Promise<void> {
     await this.executor.query(`
+      CREATE TABLE IF NOT EXISTS eduyield_schema_migrations (
+        version VARCHAR(80) PRIMARY KEY,
+        checksum CHAR(64) NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
       CREATE TABLE IF NOT EXISTS eduyield_state_snapshots (
         id VARCHAR(64) PRIMARY KEY,
-        version INTEGER NOT NULL,
+        version BIGINT NOT NULL DEFAULT 1,
         sha256 VARCHAR(64) NOT NULL,
         snapshot_json JSONB NOT NULL,
         saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE eduyield_state_snapshots
+        ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1;
     `);
   }
 
@@ -224,16 +282,71 @@ export class PostgresTenantPersistence {
     await this.ensureSnapshotTable();
   }
 
-  async loadAsync(): Promise<TenantStoreSnapshot | null> {
+  async applyMigrations(migrations: SqlMigrationFile[]): Promise<{ applied: string[]; skipped: string[] }> {
+    for (const migration of migrations) {
+      const stripped = migration.sql.replace(/^--.*$/gm, '');
+      if (/\b(DROP\s+TABLE|TRUNCATE)\b/i.test(stripped)) {
+        throw new Error(`Destructive SQL statements are blocked in migration ${migration.version}.`);
+      }
+    }
+
+    await this.ensureSnapshotTable();
+    const existingRes = await this.executor.query<{ version: string; checksum: string }>(
+      'SELECT version, checksum FROM eduyield_schema_migrations ORDER BY version ASC',
+    );
+    const existingMap = new Map(existingRes.rows.map((r) => [r.version, r.checksum]));
+
+    const applied: string[] = [];
+    const skipped: string[] = [];
+
+    for (const migration of migrations) {
+      const checksum = createHash('sha256').update(migration.sql).digest('hex');
+      const existingChecksum = existingMap.get(migration.version);
+      if (existingChecksum) {
+        if (existingChecksum !== checksum) {
+          throw new Error(
+            `Migration checksum mismatch for ${migration.version}: recorded ${existingChecksum}, got ${checksum}.`,
+          );
+        }
+        skipped.push(migration.version);
+        continue;
+      }
+
+      const innerSql = migration.sql
+        .replace(/^\s*BEGIN\s*;/im, '')
+        .replace(/;\s*COMMIT\s*;\s*$/im, ';')
+        .trim();
+
+      await this.withTransaction(async (client) => {
+        if (innerSql) {
+          await client.query(innerSql);
+        }
+        await client.query(
+          `INSERT INTO eduyield_schema_migrations (version, checksum)
+           VALUES ($1, $2)
+           ON CONFLICT (version) DO NOTHING`,
+          [migration.version, checksum],
+        );
+      });
+      applied.push(migration.version);
+    }
+
+    return { applied, skipped };
+  }
+
+  async loadWithVersionAsync(): Promise<{ snapshot: TenantStoreSnapshot; version: number } | null> {
     const res = await this.executor.query<{
-      version: number;
+      version: number | string;
       sha256: string;
       snapshot_json: TenantStoreSnapshot | string;
     }>('SELECT version, sha256, snapshot_json FROM eduyield_state_snapshots WHERE id = $1 LIMIT 1', [
       this.instanceKey,
     ]);
     const row = res.rows[0];
-    if (!row) return null;
+    if (!row) {
+      this.currentVersion = 0;
+      return null;
+    }
     const parsed = (
       typeof row.snapshot_json === 'string' ? JSON.parse(row.snapshot_json) : row.snapshot_json
     ) as TenantStoreSnapshot;
@@ -241,23 +354,90 @@ export class PostgresTenantPersistence {
     if (actualSha !== row.sha256) {
       throw new Error('PostgreSQL snapshot SHA-256 integrity mismatch.');
     }
-    return validateSnapshotShape(parsed, `postgres:${this.instanceKey}`);
+    const version = Number(row.version) || 1;
+    this.currentVersion = version;
+    return {
+      snapshot: validateSnapshotShape(parsed, `postgres:${this.instanceKey}`),
+      version,
+    };
   }
 
-  async saveAsync(snapshot: TenantStoreSnapshot): Promise<{ sha256: string }> {
+  async loadAsync(): Promise<TenantStoreSnapshot | null> {
+    const loaded = await this.loadWithVersionAsync();
+    return loaded ? loaded.snapshot : null;
+  }
+
+  async saveAsync(
+    snapshot: TenantStoreSnapshot,
+    options?: { expectedVersion?: number },
+  ): Promise<{ sha256: string; version: number }> {
     const validated = validateSnapshotShape(snapshot, `postgres:${this.instanceKey}`);
     const serialized = JSON.stringify(validated);
     const sha256 = createHash('sha256').update(serialized).digest('hex');
-    await this.executor.query(
-      `INSERT INTO eduyield_state_snapshots (id, version, sha256, snapshot_json, saved_at)
-       VALUES ($1, $2, $3, $4::jsonb, NOW())
-       ON CONFLICT (id) DO UPDATE
-       SET version = EXCLUDED.version,
-           sha256 = EXCLUDED.sha256,
-           snapshot_json = EXCLUDED.snapshot_json,
-           saved_at = NOW()`,
-      [this.instanceKey, validated.version, sha256, serialized],
-    );
-    return { sha256 };
+    const expectedVersion = options?.expectedVersion ?? this.currentVersion;
+
+    const result = await this.withTransaction(async (client) => {
+      const lockRes = await client.query<{ version: number | string }>(
+        'SELECT version FROM eduyield_state_snapshots WHERE id = $1 FOR UPDATE',
+        [this.instanceKey],
+      );
+      const actualVersion = lockRes.rows[0] ? Number(lockRes.rows[0].version) : 0;
+      if (actualVersion !== expectedVersion) {
+        throw new SnapshotVersionConflictError(expectedVersion, actualVersion);
+      }
+      const nextVersion = actualVersion + 1;
+      await client.query(
+        `INSERT INTO eduyield_state_snapshots (id, version, sha256, snapshot_json, saved_at)
+         VALUES ($1, $2, $3, $4::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE
+         SET version = EXCLUDED.version,
+             sha256 = EXCLUDED.sha256,
+             snapshot_json = EXCLUDED.snapshot_json,
+             saved_at = NOW()`,
+        [this.instanceKey, nextVersion, sha256, serialized],
+      );
+      return { sha256, version: nextVersion };
+    });
+
+    this.currentVersion = result.version;
+    return result;
   }
+}
+
+/**
+ * Bridges async PostgresTenantPersistence hydration and serialized compare-and-swap writes
+ * onto synchronous TenantDataStore lifecycle without breaking local file development mode.
+ */
+export function createPostgresSnapshotAdapter(pgPersistence: PostgresTenantPersistence): TenantPersistenceAdapter & {
+  hydrate: () => Promise<TenantStoreSnapshot | null>;
+  flushPending: () => Promise<void>;
+} {
+  let hydrated: TenantStoreSnapshot | null = null;
+  let pendingWrite: Promise<unknown> = Promise.resolve();
+
+  return {
+    async hydrate() {
+      hydrated = await pgPersistence.loadAsync();
+      return hydrated;
+    },
+    load() {
+      return hydrated;
+    },
+    save(snapshot: TenantStoreSnapshot) {
+      hydrated = snapshot;
+      pendingWrite = pendingWrite.then(() => pgPersistence.saveAsync(snapshot));
+      pendingWrite.catch((err) => {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'postgres_snapshot_write_failed',
+            message: err instanceof Error ? err.message : 'Snapshot write failed.',
+          }),
+        );
+      });
+    },
+    async flushPending() {
+      await pendingWrite;
+    },
+  };
 }

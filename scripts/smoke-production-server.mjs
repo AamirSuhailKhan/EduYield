@@ -56,6 +56,7 @@ const child = spawn(process.execPath, [tsxCli, path.resolve('server.ts')], {
     NODE_ENV: 'production',
     PORT: String(port),
     EDUYIELD_DATA_FILE: dataFile,
+    ALLOW_FILE_PERSISTENCE: 'true',
     ENABLE_AI: 'false',
     ENABLE_PAYMENT_WEBHOOKS: 'false',
   },

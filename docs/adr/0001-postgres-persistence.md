@@ -1,29 +1,30 @@
 # ADR 0001 — PostgreSQL Persistence Strategy (B2 & B6 Rate-Limit Store Note)
 
-**Status:** Proposed — Awaiting Schema Approval (Rule 8), Package Approval (`pg`, Rule 7), & Live Postgres Runtime  
+**Status:** Accepted (`Option A` structural stopgap implemented for B2; live `pg` package install & real Postgres runtime execution await owner approval / running Postgres daemon)  
 **Date:** 2026-12-11  
-**Context:** `server.ts` currently persists multi-tenant RBAC, ledger, and webhook state via `JsonFileTenantPersistence` (`.data/eduyield-tenants.json`), rewriting the full JSON file atomically on every mutation. `src/utils/tenantPersistence.ts` defines a structural `PostgresTenantPersistence` adapter, but it is not wired into `server.ts`, lacks optimistic concurrency versioning / row locking, and has no running PostgreSQL backend locally (`docker info` exit `1`; `psql` not installed).
+**Context:** Single-file JSON persistence (`.data/eduyield-tenants.json`) prevents safe horizontal scaling across multiple backend instances. `docs/migrations/001_initial_schema.sql` defines the target 38+ table normalized PostgreSQL schema, while `TenantDataStore` operates cleanly on versioned tenant store snapshots (`version = 1`). Local environment does not have PostgreSQL running (`docker info` exited `1`, `psql` absent) and extra runtime package installation (`pg`) remains unapproved (`A4` skipped under Rule 7).
 
 ---
 
-## Options Evaluated
+## Decision
 
-### Option A (Recommended Stopgap): Versioned JSONB Snapshots + Row-Level Lock (`SELECT ... FOR UPDATE`)
-- Keep `eduyield_state_snapshots` in PostgreSQL with an integer `version` column (`BIGINT NOT NULL DEFAULT 1`) alongside SHA-256 integrity checks.
-- Wrap read-modify-write inside a PostgreSQL transaction using `SELECT version, sha256, snapshot_json FROM eduyield_state_snapshots WHERE id = $1 FOR UPDATE`, returning HTTP `409 Conflict` if an optimistic version mismatch occurs.
-- Apply `docs/migrations/001_initial_schema.sql` idempotently on boot.
-- Refuse to boot in `NODE_ENV=production` without `DATABASE_URL`, unless `ALLOW_FILE_PERSISTENCE=true` is explicitly set (emitting a loud structured warning).
-- **Pros:** Minimal migration risk (`TenantDataStore` domain logic preserved untouched), safe across multi-process concurrent updates, verified by a two-process concurrency integration test against real Postgres.
-- **Cons:** Snapshot JSONB payload size grows linearly with tenant counts until Option B is completed; adds `eduyield_state_snapshots` beyond `001_initial_schema.sql`.
+Adopt a phased two-stage persistence transition:
 
-### Option B (Long-Term Target Epic): Normalized Row-Level SQL Writes on `001_initial_schema.sql`
-- Refactor every `TenantDataStore` method (`addLead`, `recordManualPayment`, `importCsvBatch`, etc.) to execute parameterized normalized SQL transactions directly against the 38+ tables in `001_initial_schema.sql` (`BIGINT *_paise`, foreign keys, row-level indexes).
-- **Pros:** True horizontal scale for 1,000+ schools, efficient reporting SQL queries, fine-grained row locks.
-- **Cons:** Large surface refactor across domain & API modules; scheduled as follow-on epic after controlled pilot validation.
+### Option A (Accepted Stopgap — Implemented Structurally in B2): Versioned JSONB Snapshots + Row-Level Locking
+- Store tenant store state in `eduyield_state_snapshots (id, version, sha256, snapshot_json, saved_at)` defined in `docs/migrations/002_remediation_tables.sql`.
+- Wrap writes inside a PostgreSQL transaction using `SELECT version FROM eduyield_state_snapshots WHERE id = $1 FOR UPDATE` on a dedicated pooled client connection (`connect()`).
+- Enforce optimistic compare-and-swap versioning: mismatch between expected snapshot revision and row `version` rolls back the transaction and raises `SnapshotVersionConflictError` (`statusCode = 409`, `code = 'SNAPSHOT_VERSION_CONFLICT'`).
+- Provide idempotent migration tracking in `eduyield_schema_migrations` (`applyMigrations` applies `001_initial_schema.sql` and `002_remediation_tables.sql` in-order inside transactions and skips already-applied files matching SHA-256).
+- Wire `server.ts` so `DATABASE_URL` loads PostgreSQL persistence (dynamically loading `pg`), and **refuses to boot** in `NODE_ENV=production` without `DATABASE_URL` unless `ALLOW_FILE_PERSISTENCE=true` is explicitly provided (emitting a loud structured warning).
+
+### Option B (Deferred Target Epic): Normalized Row-Level SQL Transactions on `001_initial_schema.sql`
+- Migrate individual domain mutations (`addLead`, `recordPayment`, `applyWebhookPayment`, etc.) directly onto normalized relational tables (`leads`, `fee_accounts`, `payment_transactions`, `audit_logs`, etc.) after `pg` onboarding and staged pilot validation.
 
 ---
 
-## Pending Approval Checkpoints (Ground Rules 7 & 8)
-1. **New Package (`pg` + `@types/pg`):** Needs owner sign-off per Rule 7 (MIT license, zero native C build blockers, advisory verification before pinning).
-2. **Schema Beyond `001_initial_schema.sql` (`Rule 8`):** Needs explicit confirmation to add/migrate `eduyield_state_snapshots (id, version, sha256, snapshot_json, saved_at)` (B2) and optionally `rate_limit_counters (bucket_key, window_start, count)` (B6 — or select Redis instead).
-3. **Runtime Prerequisite:** Start local Docker Engine (`docker compose up -d postgres`) or supply staging Postgres `DATABASE_URL` to run the two-process concurrency and cross-instance rate-limit integration tests.
+## Cross-Reference: B6 Rate Limiting (`rate_limit_counters`)
+Per Owner Decision `A2`, `docs/migrations/002_remediation_tables.sql` includes `rate_limit_counters (bucket_key, window_start_ms, hit_count, expires_at)` for PostgreSQL-backed cross-instance rate limiting (`B6`).
+
+## Remaining Runtime & Rule 7 Prerequisites
+1. Explicitly approve and install `pg` (and `@types/pg` if desired) before running against live PostgreSQL (`Rule 7` checkpoint).
+2. Run a real PostgreSQL instance (Docker Compose / managed staging Postgres) and execute the two-process concurrency integration test against live Postgres (`FIX_LOG.md`).
