@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Lock,
@@ -67,6 +67,7 @@ interface ServerHealthStatus {
   service: string;
   environment: string;
   persistenceMode?: string;
+  storageBackend?: 'postgres' | 'file' | 'memory';
   aiEnabled: boolean;
   paymentWebhooksEnabled: boolean;
 }
@@ -156,6 +157,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     dryRun: boolean;
   } | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
+  const isSuperAdminRef = useRef(false);
   const [govLoading, setGovLoading] = useState(false);
   const [govError, setGovError] = useState<string | null>(null);
   const [govNotice, setGovNotice] = useState<string | null>(null);
@@ -197,7 +199,8 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     };
   }, []);
 
-  const loadTenantDetails = useCallback(async (tenantId: string) => {
+  const loadTenantDetails = useCallback(async (tenantId: string, allowPlatformAdmin?: boolean) => {
+    const canFetchPlatformAdmin = allowPlatformAdmin ?? isSuperAdminRef.current;
     if (!tenantId) return;
     setGovLoading(true);
     setGovError(null);
@@ -233,21 +236,28 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         setAuditLogs([]);
         setParentRequests([]);
       }
-      try {
-        const [admRes, demoRes, backupRes] = await Promise.all([
-          tenantApi.getAdminOverview(),
-          tenantApi.listAdminDemoRequests(),
-          tenantApi.listAdminBackups(),
-        ]);
-        setAdminSummary(admRes.summary);
-        setAdminDemoRequests(demoRes.requests);
-        setAdminBackups(backupRes.backups);
-        setAdminNotice(null);
-      } catch (admErr) {
+      if (!canFetchPlatformAdmin) {
         setAdminSummary(null);
         setAdminDemoRequests([]);
         setAdminBackups([]);
-        setAdminNotice(admErr instanceof Error ? admErr.message : 'Platform Super Admin access requires MFA.');
+        setAdminNotice('Platform Super Admin console requires MFA-verified Super Administrator access.');
+      } else {
+        try {
+          const [admRes, demoRes, backupRes] = await Promise.all([
+            tenantApi.getAdminOverview(),
+            tenantApi.listAdminDemoRequests(),
+            tenantApi.listAdminBackups(),
+          ]);
+          setAdminSummary(admRes.summary);
+          setAdminDemoRequests(demoRes.requests);
+          setAdminBackups(backupRes.backups);
+          setAdminNotice(null);
+        } catch (admErr) {
+          setAdminSummary(null);
+          setAdminDemoRequests([]);
+          setAdminBackups([]);
+          setAdminNotice(admErr instanceof Error ? admErr.message : 'Platform Super Admin access requires MFA.');
+        }
       }
     } catch (err) {
       setGovError(err instanceof Error ? err.message : 'Unable to load server governance state.');
@@ -267,8 +277,9 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         res.institutes.find((t) => t.institute.name === institute.name)?.institute.id ??
         res.institutes[0]?.institute.id ??
         '';
+      isSuperAdminRef.current = Boolean(res.isPlatformSuperAdmin);
       setActiveServerTenantId(matched);
-      if (matched) await loadTenantDetails(matched);
+      if (matched) await loadTenantDetails(matched, Boolean(res.isPlatformSuperAdmin));
     } catch (err) {
       setGovError(err instanceof Error ? err.message : 'Could not fetch server RBAC tenants.');
     } finally {
@@ -520,7 +531,11 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
               <div className="py-2.5 flex items-center justify-between">
                 <dt className="text-slate-600">Server Tenant Persistence</dt>
                 <dd className="font-medium text-slate-900">
-                  {health.persistenceMode === 'configured' ? 'Atomic JSON Snapshot (.data)' : 'In-Memory'}
+                  {health.storageBackend === 'postgres'
+                    ? 'PostgreSQL Database (Transactional CAS)'
+                    : health.persistenceMode === 'configured'
+                      ? 'Atomic JSON Snapshot (.data)'
+                      : 'In-Memory'}
                 </dd>
               </div>
               <div className="py-2.5 flex items-center justify-between">

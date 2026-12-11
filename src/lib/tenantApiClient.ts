@@ -164,7 +164,8 @@ export interface ServerWorkspaceResponse {
 }
 
 export const tenantApi = {
-  listTenants: () => authedJson<{ institutes: ServerTenantEntry[] }>('/api/tenants'),
+  listTenants: () =>
+    authedJson<{ institutes: ServerTenantEntry[]; isPlatformSuperAdmin?: boolean }>('/api/tenants'),
   getWorkspace: (instituteId: string) =>
     authedJson<ServerWorkspaceResponse>(`/api/tenants/${encodeURIComponent(instituteId)}/workspace`),
   createTenant: (payload: { name: string; city: string; segment: string; ownerName?: string }) =>

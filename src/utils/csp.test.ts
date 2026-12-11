@@ -118,3 +118,20 @@ test('CSP only allows Cloudflare Turnstile origins when turnstileEnabled is true
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 });
+
+test('CSP permits loopback auth emulator only when localhost/127.0.0.1 host is given', () => {
+  const defaultCsp = buildProductionCsp({ firebaseAuthDomain: 'eduyield-pilot.firebaseapp.com' });
+  assert.ok(!defaultCsp.includes('127.0.0.1'));
+
+  const emuCsp = buildProductionCsp({
+    firebaseAuthDomain: 'eduyield-pilot.firebaseapp.com',
+    authEmulatorOrigin: '127.0.0.1:9099',
+  });
+  assert.ok(directive(emuCsp, 'connect-src').includes('http://127.0.0.1:9099'));
+
+  const remoteRejected = buildProductionCsp({
+    firebaseAuthDomain: 'eduyield-pilot.firebaseapp.com',
+    authEmulatorOrigin: 'https://evil-emulator.example.com:9099',
+  });
+  assert.ok(!remoteRejected.includes('evil-emulator'));
+});

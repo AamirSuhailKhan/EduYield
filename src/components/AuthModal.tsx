@@ -96,8 +96,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       }
       if (emailAction === 'signup') {
         await registerStaffWithEmail(email, password);
-        setNotice('Staff account created. Verify your inbox link, then continue signing in.');
-        setEmailAction('signin');
+        setNotice('Staff account created. Verify your inbox link, then click Continue.');
+        completeSuccess();
         return;
       }
       const res = await signInWithStaffEmail(email, password);

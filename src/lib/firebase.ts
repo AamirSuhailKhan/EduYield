@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import {
+  connectAuthEmulator,
   createUserWithEmailAndPassword,
   getAuth,
   getMultiFactorResolver,
@@ -61,6 +62,22 @@ if (typeof window !== 'undefined' && cloudConfigured && appCheckSiteKey) {
 }
 
 export const auth = getAuth(firebaseApp);
+
+const rawEmulatorHost =
+  typeof import.meta !== 'undefined' && typeof import.meta.env?.VITE_FIREBASE_AUTH_EMULATOR_HOST === 'string'
+    ? import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_HOST.trim()
+    : '';
+if (rawEmulatorHost) {
+  const candidateUrl = /^https?:\/\//i.test(rawEmulatorHost) ? rawEmulatorHost : `http://${rawEmulatorHost}`;
+  try {
+    const parsed = new URL(candidateUrl);
+    if (parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
+      connectAuthEmulator(auth, parsed.origin, { disableWarnings: true });
+    }
+  } catch {
+    // Ignore malformed emulator host cleanly
+  }
+}
 
 export class MfaChallengeRequiredError extends Error {
   readonly resolver: MultiFactorResolver;

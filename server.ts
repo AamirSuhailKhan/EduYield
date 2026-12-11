@@ -124,7 +124,12 @@ async function startServer() {
       logSafeError(`durable_worker_${queueName || 'tick'}`, err);
     },
   });
-  const app = createApp({ store, rateLimitStore, durableJobQueue });
+  const app = createApp({
+    store,
+    rateLimitStore,
+    durableJobQueue,
+    storageBackend: pgPool ? 'postgres' : 'file',
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

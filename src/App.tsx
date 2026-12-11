@@ -18,7 +18,14 @@ import {
   Lock,
   Users,
 } from 'lucide-react';
-import { auth, cloudConfigured, legacyFirestoreFallbackEnabled, logOut } from './lib/firebase';
+import {
+  auth,
+  cloudConfigured,
+  legacyFirestoreFallbackEnabled,
+  logOut,
+  phoneAuthEnabled,
+  resendCurrentUserEmailVerification,
+} from './lib/firebase';
 import type { Change, PaymentReceipt, WorkspaceSnapshot } from './lib/firestoreStore';
 import {
   computeConcessionPatch,
@@ -150,6 +157,9 @@ function EduYieldWorkspace() {
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [cloudNeedsSeed, setCloudNeedsSeed] = useState(false);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [resendingVerification, setResendingVerification] = useState(false);
+  const [checkingVerification, setCheckingVerification] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [serverApiReachable, setServerApiReachable] = useState(false);
   const [serverRbacMode, setServerRbacMode] = useState(false);
@@ -355,6 +365,7 @@ function EduYieldWorkspace() {
       setSelectedLeadId(null);
       setSelectedFeeId(null);
       setCloudNeedsSeed(false);
+      setNeedsEmailVerification(false);
       setServerApiReachable(false);
       setServerRbacMode(false);
       setActiveMembership(null);
@@ -371,9 +382,13 @@ function EduYieldWorkspace() {
         setSyncingCloud(false);
         return;
       }
+      if (!(nextUser.emailVerified || (phoneAuthEnabled && nextUser.phoneNumber))) {
+        setNeedsEmailVerification(true);
+        setSyncingCloud(false);
+        return;
+      }
       setSyncingCloud(true);
       try {
-        if (!nextUser.emailVerified) throw new Error('Verified account required.');
         let apiReachable = false;
         let hasServerTenants = false;
         try {
@@ -1505,6 +1520,44 @@ function EduYieldWorkspace() {
     });
   }
 
+  async function handleResendVerificationEmail() {
+    setResendingVerification(true);
+    setAuthError(null);
+    setNotice(null);
+    try {
+      await resendCurrentUserEmailVerification();
+      setNotice('Verification link re-sent. Check your inbox or spam folder.');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to send verification link.');
+    } finally {
+      setResendingVerification(false);
+    }
+  }
+
+  async function handleCheckEmailVerified() {
+    if (!auth.currentUser) return;
+    setCheckingVerification(true);
+    setAuthError(null);
+    setNotice(null);
+    try {
+      await auth.currentUser.reload();
+      const refreshed = auth.currentUser;
+      if (!refreshed?.emailVerified) {
+        setAuthError('Email is not verified yet. Open the verification link sent to your email first.');
+        return;
+      }
+      await refreshed.getIdToken(true);
+      setNeedsEmailVerification(false);
+      setSyncingCloud(true);
+      await refreshServerWorkspace();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to refresh verification status.');
+    } finally {
+      setSyncingCloud(false);
+      setCheckingVerification(false);
+    }
+  }
+
   if (!authReady || syncingCloud || (user && !activeInstitute)) {
     return (
       <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
@@ -1515,7 +1568,37 @@ function EduYieldWorkspace() {
               {authError}
             </p>
           )}
-          {cloudNeedsSeed && !syncingCloud ? (
+          {notice && (
+            <p role="status" className="text-emerald-800 bg-emerald-50 border border-emerald-200 rounded p-2.5 text-xs">
+              {notice}
+            </p>
+          )}
+          {needsEmailVerification && user ? (
+            <div className="space-y-4 text-sm">
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-relaxed">
+                <strong>Verify your email address:</strong> Confirm the link sent to{' '}
+                <code className="font-mono">{user.email}</code> before creating or joining an institute workspace.
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={checkingVerification}
+                  onClick={() => void handleCheckEmailVerified()}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] disabled:opacity-50"
+                >
+                  {checkingVerification ? 'Checking…' : "I've verified my email — Continue"}
+                </button>
+                <button
+                  type="button"
+                  disabled={resendingVerification}
+                  onClick={() => void handleResendVerificationEmail()}
+                  className="px-3.5 py-2 text-xs font-medium border border-slate-200 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {resendingVerification ? 'Sending…' : 'Resend link'}
+                </button>
+              </div>
+            </div>
+          ) : cloudNeedsSeed && !syncingCloud ? (
             <div className="space-y-5">
               <form onSubmit={handleCreateWorkspace} className="space-y-3">
                 <p className="text-sm text-slate-600">
@@ -2072,6 +2155,7 @@ function EduYieldWorkspace() {
               isServerRbac={Boolean(user && serverRbacMode)}
               leads={instituteLeads}
               feeAccounts={instituteFees}
+              onRefreshWorkspace={() => refreshServerWorkspace(activeInstitute.id)}
             />
           )}
 

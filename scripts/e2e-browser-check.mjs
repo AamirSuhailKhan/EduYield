@@ -206,9 +206,13 @@ async function waitForDevToolsWsUrl(chromeProc, userDataDir) {
       throw new Error(`Browser exited early (${chromeProc.exitCode}): ${stderrBuf}`);
     }
     if (fs.existsSync(activePortFile)) {
-      const lines = fs.readFileSync(activePortFile, 'utf8').trim().split(/\r?\n/);
-      if (lines.length >= 2 && /^\d+$/.test(lines[0])) {
-        return `ws://127.0.0.1:${lines[0]}${lines[1]}`;
+      try {
+        const lines = fs.readFileSync(activePortFile, 'utf8').trim().split(/\r?\n/);
+        if (lines.length >= 2 && /^\d+$/.test(lines[0])) {
+          return `ws://127.0.0.1:${lines[0]}${lines[1]}`;
+        }
+      } catch {
+        // Retry if Chrome is still flushing DevToolsActivePort on Windows
       }
     }
     const match = stderrBuf.match(/ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[^\s]+/);

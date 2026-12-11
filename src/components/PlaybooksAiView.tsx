@@ -19,6 +19,7 @@ interface PlaybooksAiViewProps {
   isServerRbac?: boolean;
   leads?: LeadRecord[];
   feeAccounts?: FeeAccountRecord[];
+  onRefreshWorkspace?: () => Promise<void>;
 }
 
 interface ToneCheckResult {
@@ -52,6 +53,7 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
   isServerRbac = false,
   leads = [],
   feeAccounts = [],
+  onRefreshWorkspace,
 }) => {
   // Tone Checker State
   const [toneDraft, setToneDraft] = useState(
@@ -143,6 +145,7 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
       try {
         const res = await tenantApi.evaluateWorkflows(instituteId, OFFICIAL_TEMPLATES);
         setWfExecutions(res.executions);
+        if (onRefreshWorkspace) await onRefreshWorkspace();
       } catch (err) {
         setWfError(err instanceof Error ? err.message : 'Unable to run workflow evaluation.');
       }

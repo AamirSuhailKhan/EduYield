@@ -72,6 +72,8 @@ export interface AppOptions {
   trustProxy?: TrustProxySetting;
   appCheckEnabled?: boolean;
   turnstileEnabled?: boolean;
+  authEmulatorOrigin?: string;
+  storageBackend?: 'postgres' | 'file' | 'memory';
   sentryDsn?: string;
 }
 
@@ -264,6 +266,7 @@ export function createApp(options: AppOptions = {}) {
     turnstileEnabled:
       options.turnstileEnabled ??
       Boolean(process.env.VITE_TURNSTILE_SITE_KEY?.trim() || process.env.ENABLE_PUBLIC_CAPTCHA === 'true'),
+    authEmulatorOrigin: options.authEmulatorOrigin ?? process.env.FIREBASE_AUTH_EMULATOR_HOST,
   });
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -294,6 +297,7 @@ export function createApp(options: AppOptions = {}) {
   };
 
   const persistenceMode = options.store ? 'configured' : 'memory';
+  const storageBackend = options.storageBackend ?? (options.store ? 'file' : 'memory');
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -301,6 +305,7 @@ export function createApp(options: AppOptions = {}) {
       service: 'EduYield Revenue Desk API',
       environment: isProd ? 'production' : 'development',
       persistenceMode,
+      storageBackend,
       aiEnabled: aiEnabled(),
       paymentWebhooksEnabled: webhooksEnabled(),
     });
@@ -652,7 +657,13 @@ export function createApp(options: AppOptions = {}) {
     res.setHeader('Cache-Control', 'no-store');
     const actor = await authenticateRequest(req, res);
     if (!actor) return;
-    res.json({ institutes: store.listInstitutesForUser(actor.userId) });
+    const institutes = store.listInstitutesForUser(actor.userId);
+    const isPlatformSuperAdmin = Boolean(
+      actor.mfaVerified &&
+        (superAdminSet.has(actor.userId) ||
+          institutes.some((entry) => entry.membership.role === 'EduYield Super Administrator')),
+    );
+    res.json({ institutes, isPlatformSuperAdmin });
   });
 
   app.post('/api/tenants', async (req, res) => {
