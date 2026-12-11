@@ -39,6 +39,7 @@ import {
 import {
   computeFeeDue,
   feeImportKey,
+  normalizeIndianMobile,
   type FeeAccountRecord,
   type Institute,
   type LeadRecord,
@@ -666,8 +667,65 @@ function EduYieldWorkspace() {
     void run(() => save([create('interactions', record)], () => setInteractions((prev) => [record, ...prev])));
   }
 
-  function handleAddLead(input: Omit<LeadRecord, 'id' | 'createdAt'>): Promise<boolean> {
-    return handleImportLeads([input]);
+  function handleAddLead(
+    input: Omit<LeadRecord, 'id' | 'createdAt'>,
+    options?: { allowDuplicate?: boolean; duplicateReason?: string },
+  ): Promise<boolean> {
+    return run(async () => {
+      const canonicalPhone = normalizeIndianMobile(input.phone);
+      if (
+        !input.studentName.trim() ||
+        !input.guardianName.trim() ||
+        !input.courseInterest.trim() ||
+        !canonicalPhone ||
+        !Number.isFinite(input.feeValue) ||
+        input.feeValue < 0 ||
+        input.feeValue > 10000000
+      ) {
+        throw new Error('Invalid lead data or 10-digit Indian mobile number.');
+      }
+      if (user && serverRbacMode && activeInstitute) {
+        try {
+          await tenantApi.createLead(activeInstitute.id, { ...input, ...(options || {}) });
+        } finally {
+          await refreshServerWorkspace(activeInstitute.id);
+        }
+        return;
+      }
+      const existing = instituteLeads.find((l) => normalizeIndianMobile(l.phone) === canonicalPhone);
+      if (existing && !options?.allowDuplicate) {
+        throw new Error(`Duplicate guardian mobile (+91 ${canonicalPhone}) already exists: ${existing.studentName}.`);
+      }
+      if (existing && options?.allowDuplicate && (!options.duplicateReason || options.duplicateReason.trim().length < 3)) {
+        throw new Error('Enter a short reason (at least 3 characters) to record a duplicate lead override.');
+      }
+      const normalizedItem = { ...input, phone: `+91 ${canonicalPhone}` };
+      const record: LeadRecord = {
+        ...normalizedItem,
+        assignedTo: user ? 'Owner' : normalizedItem.assignedTo || 'Owner',
+        id: id('lead'),
+        createdAt: new Date().toISOString(),
+      };
+      const newTask = firstCallTask(record);
+      const note = auditRecord({
+        instituteId: record.instituteId,
+        entityId: record.id,
+        entityType: 'lead',
+        channel: 'Audit',
+        outcome: existing ? 'Duplicate override approved' : 'Lead created',
+        summary: existing
+          ? `Duplicate override approved (existing lead ${existing.id}) — ${(options?.duplicateReason || '').trim()}`
+          : 'Manual follow-up task created. No message sent.',
+      });
+      await save(
+        [create('leads', record), create('tasks', newTask), create('interactions', note)],
+        () => {
+          setLeads((prev) => [record, ...prev]);
+          setTasks((prev) => [newTask, ...prev]);
+          setInteractions((prev) => [note, ...prev]);
+        },
+      );
+    });
   }
 
   function handleImportLeads(imported: Omit<LeadRecord, 'id' | 'createdAt'>[]): Promise<boolean> {

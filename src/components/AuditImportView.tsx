@@ -76,17 +76,17 @@ function splitRawHeaderLine(line: string): string[] {
 
 const SAMPLE_LEADS_CSV = [
   'student,guardian,phone,course,source,value',
-  'Aryan Deshpande,Sanjay Deshpande,+91 00000 00021,NEET 2027 Classroom,Meta Ads,62000',
-  'Nidhi Joshi,Manisha Joshi,+91 00000 00022,JEE Main Target,Google Ads,64000',
-  'Rohan Deshmukh,Rajesh Deshmukh,+91 00000 00001,NEET 2027 Classroom,Meta Ads,64000',
-  'Prathamesh Kale,Ashok Kale,+91 00000 00023,Class 12 Boards + CET,Walk-in QR,52000',
+  'Aryan Deshpande,Sanjay Deshpande,+91 90000 00021,NEET 2027 Classroom,Meta Ads,62000',
+  'Nidhi Joshi,Manisha Joshi,+91 90000 00022,JEE Main Target,Google Ads,64000',
+  'Rohan Deshmukh,Rajesh Deshmukh,+91 90000 00001,NEET 2027 Classroom,Meta Ads,64000',
+  'Prathamesh Kale,Ashok Kale,+91 90000 00023,Class 12 Boards + CET,Walk-in QR,52000',
 ].join('\n');
 
 const SAMPLE_FEES_CSV = [
   'student,guardian,phone,class,total,paid,due,days_overdue,due_date',
-  'Myra Sethi,Rajiv Sethi,+91 00000 00024,Class 8-B,46000,28000,18000,19,2026-11-21',
-  'Devansh Gupta,Anil Gupta,+91 00000 00025,Class 10-C,48000,24000,24000,34,2026-11-06',
-  'Ananya Shekhawat,Vikram Shekhawat,+91 00000 00016,Class 9-A,46500,46500,0,0,2026-12-10',
+  'Myra Sethi,Rajiv Sethi,+91 90000 00024,Class 8-B,46000,28000,18000,19,2026-11-21',
+  'Devansh Gupta,Anil Gupta,+91 90000 00025,Class 10-C,48000,24000,24000,34,2026-11-06',
+  'Ananya Shekhawat,Vikram Shekhawat,+91 90000 00016,Class 9-A,46500,46500,0,0,2026-12-10',
 ].join('\n');
 
 const COMPLIANCE_ITEMS = [
@@ -280,7 +280,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
         instituteId,
         studentName: r['student'] || 'Unnamed Student',
         guardianName: r['guardian'] || 'Parent',
-        phone: r['phone'] || '+91 00000 00026',
+        phone: r['phone'] || '+91 90000 00026',
         courseInterest: r['course'] || 'General Batch',
         source: (['Meta Ads', 'Google Ads', 'Walk-in QR', 'Missed Call', 'Referral', 'Scholarship Test'].includes(r['source'])
           ? r['source']
@@ -314,7 +314,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
           instituteId,
           studentName: r['student'] || 'Unnamed Student',
           guardianName: r['guardian'] || 'Parent',
-          phone: r['phone'] || '+91 00000 00026',
+          phone: r['phone'] || '+91 90000 00026',
           classBatch: r['class'] || 'Class 10',
           termLabel: 'Imported Ledger',
           totalFee: total,

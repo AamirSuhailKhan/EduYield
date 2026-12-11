@@ -13,6 +13,8 @@ import {
   remapCsvColumns,
   formatReceiptText,
   buildReceiptsCsv,
+  findDuplicateLeadGroups,
+  normalizeIndianMobile,
   type LeadRecord,
   type FeeAccountRecord,
   type Institute,
@@ -317,4 +319,71 @@ test('formatReceiptText and buildReceiptsCsv preserve verification distinction a
   );
   assert.ok(csv.includes("'=Rohan"));
   assert.ok(csv.includes("'+UTR1"));
+});
+
+test('normalizeIndianMobile normalizes formats consistently and rejects invalid prefixes', () => {
+  assert.equal(normalizeIndianMobile('+91 98765-43210'), '9876543210');
+  assert.equal(normalizeIndianMobile('09876543210'), '9876543210');
+  assert.equal(normalizeIndianMobile('9876543210'), '9876543210');
+  assert.equal(normalizeIndianMobile('+91 00000 00001'), null);
+  assert.equal(normalizeIndianMobile('5123456789'), null);
+  assert.equal(normalizeIndianMobile('12345'), null);
+
+  const dupCsv = [
+    'student,guardian,phone,course,value',
+    'Riya,Anita,09876543210,NEET,50000',
+  ].join('\n');
+  const res = parseAndDedupeCsv(dupCsv, ['+91 98765 43210'], 50000, 'leads');
+  assert.equal(res.importedCount, 0);
+  assert.equal(res.duplicateCount, 1);
+
+  const groups = findDuplicateLeadGroups([
+    {
+      id: 'l1',
+      instituteId: 'i1',
+      studentName: 'A',
+      guardianName: 'G',
+      phone: '+91 9876543210',
+      courseInterest: 'JEE',
+      source: 'Meta Ads',
+      campaign: 'C',
+      stage: 'New',
+      temperature: 'Hot',
+      decisionMaker: 'Parent',
+      assignedTo: 'Owner',
+      createdAt: '2026-12-01T00:00:00Z',
+      firstContactedAt: null,
+      responseMinutes: null,
+      demoSlot: null,
+      feeValue: 40000,
+      lostReason: null,
+      preferredLanguage: 'Hindi',
+      lastNote: '',
+    },
+    {
+      id: 'l2',
+      instituteId: 'i1',
+      studentName: 'B',
+      guardianName: 'G',
+      phone: '09876543210',
+      courseInterest: 'NEET',
+      source: 'Referral',
+      campaign: 'C',
+      stage: 'New',
+      temperature: 'Warm',
+      decisionMaker: 'Parent',
+      assignedTo: 'Owner',
+      createdAt: '2026-12-02T00:00:00Z',
+      firstContactedAt: null,
+      responseMinutes: null,
+      demoSlot: null,
+      feeValue: 40000,
+      lostReason: null,
+      preferredLanguage: 'Hindi',
+      lastNote: '',
+    },
+  ]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].phoneKey, '9876543210');
+  assert.equal(groups[0].count, 2);
 });

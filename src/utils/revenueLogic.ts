@@ -512,6 +512,43 @@ export function remapCsvColumns(csvText: string, mapping: Record<string, string>
 }
 
 /**
+ * Canonicalizes Indian mobile numbers across formats (+91, 91, leading 0, spaces, dashes).
+ * Strips non-digits, removes leading 91 (when 12 digits) or 0 (when 11 digits),
+ * and validates /^[6-9]\d{9}$/. Returns canonical 10-digit string or null.
+ */
+export function normalizeIndianMobile(phone: string): string | null {
+  const trimmed = String(phone || '').trim();
+  if (!trimmed || !/^\+?[\d\s\-().]+$/.test(trimmed)) return null;
+  let digits = trimmed.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  return /^[6-9]\d{9}$/.test(digits) ? digits : null;
+}
+
+/**
+ * Returns read-only duplicate guardian mobile groups within an institute's leads
+ * (never merges or deletes existing records).
+ */
+export function findDuplicateLeadGroups(
+  leads: LeadRecord[],
+): Array<{ phoneKey: string; count: number; leads: LeadRecord[] }> {
+  const map = new Map<string, LeadRecord[]>();
+  for (const lead of leads) {
+    const key = normalizeIndianMobile(lead.phone) ?? lead.phone.replace(/\D/g, '').slice(-10);
+    if (!key) continue;
+    const list = map.get(key) ?? [];
+    list.push(lead);
+    map.set(key, list);
+  }
+  return Array.from(map.entries())
+    .filter(([, group]) => group.length > 1)
+    .map(([phoneKey, group]) => ({ phoneKey, count: group.length, leads: group }));
+}
+
+/**
  * Parses CSV text for Leads or Fee Ledgers, deduplicating by normalized phone number.
  */
 export function parseAndDedupeCsv(
@@ -525,15 +562,19 @@ export function parseAndDedupeCsv(
   const headers=parsed[0].map(h=>h.toLowerCase());
   if(headers.some(h=>!h || ['__proto__','constructor','prototype'].includes(h)) || new Set(headers).size!==headers.length) throw new Error('Invalid or duplicate CSV column names.');
   if(!headers.includes('phone')) throw new Error('CSV requires a phone column.');
-  const seen = new Set(mode==='fees' ? existingPhones : existingPhones.map(p=>p.replace(/\D/g,'').slice(-10)));
+  const seen = new Set(
+    mode === 'fees'
+      ? existingPhones
+      : existingPhones.map((p) => normalizeIndianMobile(p) ?? p.replace(/\D/g, '').slice(-10)),
+  );
   const rows: Record<string,string>[]=[];
   let duplicateCount=0;
   for(let i=1;i<parsed.length;i++){
     if(parsed[i].length!==headers.length) throw new Error(`CSV row ${i+1} has the wrong number of columns.`);
     const entry=Object.fromEntries(headers.map((h,j)=>[h,parsed[i][j]]));
-    const digits=entry.phone.replace(/\D/g,'');
-    if(!/^\+?[\d\s-]+$/.test(entry.phone)||!(digits.length===10||digits.length===12&&digits.startsWith('91'))) throw new Error(`CSV row ${i+1}: invalid Indian phone.`);
-    const key=mode==='fees'? feeImportKey(entry.phone,entry.student,entry['class'],entry.due_date):digits.slice(-10);
+    const canonical = normalizeIndianMobile(entry.phone);
+    if(!canonical) throw new Error(`CSV row ${i+1}: invalid Indian phone.`);
+    const key = mode === 'fees' ? feeImportKey(canonical, entry.student, entry['class'], entry.due_date) : canonical;
     if(seen.has(key)){duplicateCount++;continue;}
     seen.add(key);rows.push(entry);
   }
@@ -550,7 +591,8 @@ export function parseAndDedupeCsv(
 
 // Same guardian can have multiple students and multiple fee demands.
 export function feeImportKey(phone: string, student: string, classBatch: string, dueDate: string): string {
-  return JSON.stringify([phone.replace(/\D/g,'').slice(-10), (student||'').trim().toLowerCase(), (classBatch||'').trim().toLowerCase(), dueDate||'']);
+  const normalized = normalizeIndianMobile(phone) ?? phone.replace(/\D/g,'').slice(-10);
+  return JSON.stringify([normalized, (student||'').trim().toLowerCase(), (classBatch||'').trim().toLowerCase(), dueDate||'']);
 }
 
 /**

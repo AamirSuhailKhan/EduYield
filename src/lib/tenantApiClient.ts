@@ -31,6 +31,25 @@ import type {
 import type { FeeInstallmentPlanItem } from '../utils/installmentEngine';
 import type { WorkflowExecutionRecord, WorkflowRuleDefinition } from '../utils/workflowEngine';
 
+export class ApiRequestError extends Error {
+  status: number;
+  code?: string;
+  existingLeadId?: string;
+  existingLeadName?: string;
+
+  constructor(
+    message: string,
+    status: number,
+    meta?: { code?: string; existingLeadId?: string; existingLeadName?: string },
+  ) {
+    super(message);
+    this.status = status;
+    this.code = meta?.code;
+    this.existingLeadId = meta?.existingLeadId;
+    this.existingLeadName = meta?.existingLeadName;
+  }
+}
+
 async function authedJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!auth.currentUser) {
     throw new Error('Sign in with a verified Firebase account to manage server RBAC records.');
@@ -47,7 +66,11 @@ async function authedJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   const data = await parseJsonSafe(res);
   if (!res.ok) {
-    throw new Error(String(data.error || `Request failed (${res.status}).`));
+    throw new ApiRequestError(String(data.error || `Request failed (${res.status}).`), res.status, {
+      code: typeof data.code === 'string' ? data.code : undefined,
+      existingLeadId: typeof data.existingLeadId === 'string' ? data.existingLeadId : undefined,
+      existingLeadName: typeof data.existingLeadName === 'string' ? data.existingLeadName : undefined,
+    });
   }
   return data as T;
 }
@@ -222,7 +245,14 @@ export const tenantApi = {
     }>(`/api/tenants/${encodeURIComponent(instituteId)}/parent/requests`),
   listAuditLogs: (instituteId: string) =>
     authedJson<{ logs: ServerAuditEntry[] }>(`/api/tenants/${encodeURIComponent(instituteId)}/audit-logs`),
-  createLead: (instituteId: string, payload: Partial<LeadRecord>) =>
+  listDuplicateLeads: (instituteId: string) =>
+    authedJson<{ duplicateGroups: Array<{ phoneKey: string; count: number; leads: LeadRecord[] }> }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/leads/duplicates`,
+    ),
+  createLead: (
+    instituteId: string,
+    payload: Partial<LeadRecord> & { allowDuplicate?: boolean; duplicateReason?: string },
+  ) =>
     authedJson<{ lead: LeadRecord }>(`/api/tenants/${encodeURIComponent(instituteId)}/leads`, {
       method: 'POST',
       body: JSON.stringify(payload),

@@ -766,11 +766,19 @@ export function createApp(options: AppOptions = {}) {
     res.json({ leads: paged.items, total: paged.total, limit: paged.limit, offset: paged.offset });
   });
 
+  app.get('/api/tenants/:instituteId/leads/duplicates', requireTenantPermission('leads:view', { branchQueryKey: 'branchId' }), (req, res) => {
+    const membership = res.locals.membership as { branchIds: string[] };
+    const branchQuery = cleanString(req.query.branchId, 64) || undefined;
+    const allowedBranches = resolveAllowedBranches(branchQuery, membership.branchIds);
+    const duplicateGroups = store.listDuplicateLeadsReport(String(req.params.instituteId), allowedBranches);
+    res.json({ duplicateGroups });
+  });
+
   app.post('/api/tenants/:instituteId/leads', requireTenantPermission('leads:write'), (req, res) => {
     try {
       const actor = res.locals.actor as AccessContext;
       const membership = res.locals.membership as { role: string; branchIds: string[] };
-      const body = req.body as Partial<LeadRecord>;
+      const body = req.body as Partial<LeadRecord> & { allowDuplicate?: boolean; duplicateReason?: string };
       const requestedBranch = cleanString(body.branchId, 64) || (membership.branchIds.length === 1 ? membership.branchIds[0] : undefined);
       if (membership.branchIds.length > 0 && (!requestedBranch || !membership.branchIds.includes(requestedBranch))) {
         res.status(403).json({ error: 'Branch scope mismatch for this user membership.' });
@@ -800,9 +808,23 @@ export function createApp(options: AppOptions = {}) {
         },
         actor.userId,
         membership.role,
+        {
+          allowDuplicate: Boolean(body.allowDuplicate),
+          duplicateReason: cleanString(body.duplicateReason, 240),
+        },
       );
       res.status(201).json({ lead });
     } catch (err) {
+      const errObj = typeof err === 'object' && err ? (err as Record<string, unknown>) : {};
+      if (errObj.statusCode === 409 && errObj.code === 'DUPLICATE_LEAD') {
+        res.status(409).json({
+          error: err instanceof Error ? err.message : 'Duplicate lead found.',
+          code: 'DUPLICATE_LEAD',
+          existingLeadId: errObj.existingLeadId,
+          existingLeadName: errObj.existingLeadName,
+        });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid lead payload.' });
     }
   });

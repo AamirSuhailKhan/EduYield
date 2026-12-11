@@ -18,7 +18,9 @@ import {
 import {
   buildLeadsCsv,
   evaluateLeadSla,
+  findDuplicateLeadGroups,
   formatINR,
+  normalizeIndianMobile,
   type DecisionMaker,
   type LeadRecord,
   type LeadSource,
@@ -31,7 +33,10 @@ interface AdmissionsDeskViewProps {
   defaultFeeValue: number;
   branches?: Array<{ id: string; name: string }>;
   leads: LeadRecord[];
-  onAddLead: (lead: Omit<LeadRecord, 'id' | 'createdAt'>) => Promise<boolean>;
+  onAddLead: (
+    lead: Omit<LeadRecord, 'id' | 'createdAt'>,
+    options?: { allowDuplicate?: boolean; duplicateReason?: string },
+  ) => Promise<boolean>;
   onAdvanceLeadStage: (
     leadId: string,
     nextStage: LeadStage,
@@ -125,6 +130,10 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   const [branchIdInput, setBranchIdInput] = useState<string>(branches[0]?.id ?? '');
   const [feeValue, setFeeValue] = useState(String(defaultFeeValue || 55000));
   const [formError, setFormError] = useState<string | null>(null);
+  const [duplicateConflictLead, setDuplicateConflictLead] = useState<LeadRecord | null>(null);
+  const [confirmOverrideMode, setConfirmOverrideMode] = useState(false);
+  const [duplicateOverrideReason, setDuplicateOverrideReason] = useState('');
+  const [showDuplicateReport, setShowDuplicateReport] = useState(false);
 
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -153,6 +162,8 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
     () => leads.filter((l) => evaluateLeadSla(l).status === 'Breached' && l.stage === 'New').length,
     [leads],
   );
+
+  const duplicateGroups = useMemo(() => findDuplicateLeadGroups(leads), [leads]);
 
   const sourceBreakdown = useMemo(() => {
     const map = new Map<string, { total: number; admitted: number }>();
@@ -186,11 +197,12 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
     const cleanedStudent = studentName.trim();
     const cleanedGuardian = guardianName.trim();
     const cleanedPhone = phone.trim();
+    const canonicalMobile = normalizeIndianMobile(cleanedPhone);
     const cleanedCourse = courseInterest.trim();
     const parsedFee = Number(feeValue);
 
-    if (!cleanedStudent || !cleanedGuardian || cleanedPhone.replace(/\D/g, '').length < 10 || !cleanedCourse) {
-      setFormError('Please enter student name, guardian name, a valid 10-digit phone number, and target course.');
+    if (!cleanedStudent || !cleanedGuardian || !canonicalMobile || !cleanedCourse) {
+      setFormError('Please enter student name, guardian name, a valid 10-digit Indian mobile (6–9 prefix), and target course.');
       return;
     }
     if (!Number.isFinite(parsedFee) || parsedFee <= 0) {
@@ -198,28 +210,44 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       return;
     }
 
+    const existingDup = leads.find((l) => normalizeIndianMobile(l.phone) === canonicalMobile) ?? null;
+    if (existingDup && !confirmOverrideMode) {
+      setDuplicateConflictLead(existingDup);
+      setFormError(null);
+      return;
+    }
+    if (existingDup && confirmOverrideMode && duplicateOverrideReason.trim().length < 3) {
+      setFormError('Enter an override reason (at least 3 characters) to record a duplicate enquiry.');
+      return;
+    }
+
     const chosenBranch = branchIdInput || branches[0]?.id || '';
-    const ok = await onAddLead({
-      instituteId,
-      ...(chosenBranch ? { branchId: chosenBranch } : {}),
-      studentName: cleanedStudent,
-      guardianName: cleanedGuardian,
-      phone: cleanedPhone,
-      courseInterest: cleanedCourse,
-      source,
-      campaign: campaign.trim() || 'Direct Inbound',
-      stage: 'New',
-      temperature: 'Hot',
-      decisionMaker,
-      assignedTo: assignedTo.trim().slice(0, 80) || 'Owner',
-      firstContactedAt: null,
-      responseMinutes: null,
-      demoSlot: null,
-      feeValue: parsedFee,
-      lostReason: null,
-      preferredLanguage,
-      lastNote: `Manual follow-up requested in ${preferredLanguage}. No message sent.`,
-    });
+    const ok = await onAddLead(
+      {
+        instituteId,
+        ...(chosenBranch ? { branchId: chosenBranch } : {}),
+        studentName: cleanedStudent,
+        guardianName: cleanedGuardian,
+        phone: `+91 ${canonicalMobile}`,
+        courseInterest: cleanedCourse,
+        source,
+        campaign: campaign.trim() || 'Direct Inbound',
+        stage: 'New',
+        temperature: 'Hot',
+        decisionMaker,
+        assignedTo: assignedTo.trim().slice(0, 80) || 'Owner',
+        firstContactedAt: null,
+        responseMinutes: null,
+        demoSlot: null,
+        feeValue: parsedFee,
+        lostReason: null,
+        preferredLanguage,
+        lastNote: `Manual follow-up requested in ${preferredLanguage}. No message sent.`,
+      },
+      existingDup && confirmOverrideMode
+        ? { allowDuplicate: true, duplicateReason: duplicateOverrideReason.trim() }
+        : undefined,
+    );
 
     if (ok) {
       setStudentName('');
@@ -227,6 +255,9 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       setPhone('');
       setCourseInterest('');
       setFormError(null);
+      setDuplicateConflictLead(null);
+      setConfirmOverrideMode(false);
+      setDuplicateOverrideReason('');
       setShowAddModal(false);
     }
   }
@@ -470,6 +501,18 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
           >
             &gt;5m SLA Breached
           </button>
+          <button
+            type="button"
+            onClick={() => setShowDuplicateReport((v) => !v)}
+            aria-expanded={showDuplicateReport}
+            className={`px-2.5 py-1 rounded-md border font-medium ${
+              showDuplicateReport
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            Duplicate Phones ({duplicateGroups.length})
+          </button>
           {branches.length > 0 && (
             <select
               aria-label="Filter leads by branch"
@@ -531,6 +574,55 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
           </form>
         )}
       </div>
+
+      {showDuplicateReport && (
+        <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <strong className="text-amber-950">Read-Only Duplicate Guardian Mobile Report</strong>
+              <p className="text-amber-900/80">
+                Institute-scoped phone groups with multiple leads (records are never auto-merged or deleted).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDuplicateReport(false)}
+              className="px-2 py-1 text-amber-900 underline"
+            >
+              Hide
+            </button>
+          </div>
+          {duplicateGroups.length === 0 ? (
+            <p className="text-amber-900">No duplicate guardian mobile numbers detected across this institute.</p>
+          ) : (
+            <div className="divide-y divide-amber-200/70 bg-white border border-amber-200 rounded-lg">
+              {duplicateGroups.map((group) => (
+                <div key={group.phoneKey} className="p-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono font-semibold text-slate-900">+91 {group.phoneKey}</span>
+                    <span className="text-slate-600"> · {group.count} leads: </span>
+                    <span className="text-slate-800">
+                      {group.leads.map((l) => `${l.studentName} (${l.stage})`).join(', ')}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {group.leads.map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => onSelectLead(l)}
+                        className="px-2 py-0.5 border border-slate-200 rounded hover:bg-slate-50 text-[11px]"
+                      >
+                        Open {l.studentName.split(' ')[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Kanban Board View */}
       {viewMode === 'kanban' ? (
@@ -1060,6 +1152,50 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
             {formError && (
               <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5">
                 {formError}
+              </div>
+            )}
+
+            {duplicateConflictLead && (
+              <div role="alert" className="text-xs text-amber-950 bg-amber-50 border border-amber-300 rounded-lg p-3 space-y-2">
+                <div>
+                  <strong>Duplicate guardian mobile in this institute:</strong>{' '}
+                  {duplicateConflictLead.studentName} ({duplicateConflictLead.stage}, {duplicateConflictLead.courseInterest})
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = duplicateConflictLead;
+                      setShowAddModal(false);
+                      setDuplicateConflictLead(null);
+                      setConfirmOverrideMode(false);
+                      onSelectLead(target);
+                    }}
+                    className="px-2.5 py-1 bg-white border border-amber-300 rounded font-medium hover:bg-amber-100"
+                  >
+                    Open existing
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmOverrideMode(true)}
+                    className="px-2.5 py-1 bg-amber-900 text-white rounded font-medium hover:bg-amber-950"
+                  >
+                    Create anyway
+                  </button>
+                </div>
+                {confirmOverrideMode && (
+                  <label className="block pt-1">
+                    <span className="font-medium">Override Reason (saved to audit log)</span>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={duplicateOverrideReason}
+                      onChange={(e) => setDuplicateOverrideReason(e.target.value)}
+                      placeholder="e.g. Sibling admission for younger brother"
+                      className="mt-1 w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded"
+                    />
+                  </label>
+                )}
               </div>
             )}
 

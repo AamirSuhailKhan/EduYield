@@ -2172,3 +2172,109 @@ test('HTTP shift handover isolates internal operator notes from student timeline
     assert.equal(wsPJson.interactions.some((i) => i.entityId === 'shift-handover' || i.outcome === 'Shift Handover'), false);
   });
 });
+
+test('HTTP manual lead dedupe returns 409 DUPLICATE_LEAD across formats, isolates tenants, and audits override', async () => {
+  await withServer(async (baseUrl, store) => {
+    const { institute: instA } = store.createInstitute({
+      ownerUserId: 'uid-owner-a',
+      ownerEmail: 'owner-a@inst.test',
+      ownerName: 'Owner A',
+      name: 'Alpha Institute',
+      city: 'Pune',
+      segment: 'Coaching',
+    });
+    const { institute: instB } = store.createInstitute({
+      ownerUserId: 'uid-owner-b',
+      ownerEmail: 'owner-b@inst.test',
+      ownerName: 'Owner B',
+      name: 'Beta Institute',
+      city: 'Jaipur',
+      segment: 'Coaching',
+    });
+    const branch2 = store.addBranch({
+      instituteId: instA.id,
+      name: 'Wakad Branch',
+      city: 'Pune',
+      actorUserId: 'uid-owner-a',
+      actorRole: 'Institution Owner',
+    });
+
+    const first = await fetch(`${baseUrl}/api/tenants/${instA.id}/leads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+      body: JSON.stringify({
+        studentName: 'Kabir Mehta',
+        guardianName: 'Rajiv Mehta',
+        phone: '+91 98123-45678',
+        courseInterest: 'JEE Main',
+        feeValue: 60000,
+      }),
+    });
+    assert.equal(first.status, 201);
+    const { lead: existingLead } = (await first.json()) as { lead: { id: string; phone: string } };
+    assert.equal(existingLead.phone, '+91 9812345678');
+
+    // Different branch & format (098...) inside SAME institute triggers 409 DUPLICATE_LEAD
+    const blockedDup = await fetch(`${baseUrl}/api/tenants/${instA.id}/leads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+      body: JSON.stringify({
+        branchId: branch2.id,
+        studentName: 'Kabir Twin',
+        guardianName: 'Rajiv Mehta',
+        phone: '09812345678',
+        courseInterest: 'NEET Target',
+        feeValue: 65000,
+      }),
+    });
+    assert.equal(blockedDup.status, 409);
+    const dupBody = (await blockedDup.json()) as { code: string; existingLeadId: string };
+    assert.equal(dupBody.code, 'DUPLICATE_LEAD');
+    assert.equal(dupBody.existingLeadId, existingLead.id);
+
+    // Same phone in OTHER institute creates cleanly without conflict
+    const otherInst = await fetch(`${baseUrl}/api/tenants/${instB.id}/leads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-b' },
+      body: JSON.stringify({
+        studentName: 'Kabir Jaipur',
+        guardianName: 'Rajiv Mehta',
+        phone: '9812345678',
+        courseInterest: 'Foundation',
+        feeValue: 40000,
+      }),
+    });
+    assert.equal(otherInst.status, 201);
+
+    // Audited duplicate override in Inst A succeeds and surfaces in read-only duplicates report
+    const overrideRes = await fetch(`${baseUrl}/api/tenants/${instA.id}/leads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+      body: JSON.stringify({
+        branchId: branch2.id,
+        studentName: 'Riya Mehta',
+        guardianName: 'Rajiv Mehta',
+        phone: '9812345678',
+        courseInterest: 'NEET Target',
+        feeValue: 65000,
+        allowDuplicate: true,
+        duplicateReason: 'Younger sibling enquiry at Wakad branch',
+      }),
+    });
+    assert.equal(overrideRes.status, 201);
+
+    const reportRes = await fetch(`${baseUrl}/api/tenants/${instA.id}/leads/duplicates`, {
+      headers: { Authorization: 'Bearer tok-owner-a' },
+    });
+    assert.equal(reportRes.status, 200);
+    const reportJson = (await reportRes.json()) as {
+      duplicateGroups: Array<{ phoneKey: string; count: number }>;
+    };
+    assert.equal(reportJson.duplicateGroups.length, 1);
+    assert.equal(reportJson.duplicateGroups[0].phoneKey, '9812345678');
+    assert.equal(reportJson.duplicateGroups[0].count, 2);
+
+    const audits = store.listAuditLogs(instA.id);
+    assert.ok(audits.some((a) => a.action === 'lead.duplicate_override'));
+  });
+});

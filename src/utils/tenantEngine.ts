@@ -10,7 +10,14 @@ import type {
   TaskStatus,
   TimelineInteraction,
 } from './revenueLogic.ts';
-import { canContactParent, computeFeeDue, feeImportKey, parseAndDedupeCsv } from './revenueLogic.ts';
+import {
+  canContactParent,
+  computeFeeDue,
+  feeImportKey,
+  findDuplicateLeadGroups,
+  normalizeIndianMobile,
+  parseAndDedupeCsv,
+} from './revenueLogic.ts';
 import {
   asPaise,
   computeConcessionPatch,
@@ -788,11 +795,52 @@ export class TenantDataStore {
     return { instituteId: params.instituteId, status: params.status };
   }
 
-  addLead(lead: Omit<LeadRecord, 'id' | 'createdAt'>, actorUserId: string, actorRole: string): LeadRecord {
-    if (!lead.studentName.trim() || !lead.guardianName.trim()) throw new Error('Student and guardian names required.');
+  /**
+   * Creates a lead after validating and canonicalizing the guardian mobile phone.
+   * Duplicate checks are intentionally scoped to the entire institute (not a single
+   * branch) so cross-branch duplicates still require an explicit audited override,
+   * while duplicates in separate institutions never block lead creation.
+   */
+  addLead(
+    lead: Omit<LeadRecord, 'id' | 'createdAt'>,
+    actorUserId: string,
+    actorRole: string,
+    options?: { allowDuplicate?: boolean; duplicateReason?: string },
+  ): LeadRecord {
+    if (!lead.studentName.trim() || !lead.guardianName.trim()) {
+      throw new Error('Student and guardian names required.');
+    }
+    const canonicalPhone = normalizeIndianMobile(lead.phone);
+    if (!canonicalPhone) {
+      throw new Error('Valid 10-digit Indian mobile number (starting with 6-9) is required.');
+    }
+
+    const instituteLeads = this.listLeads(lead.instituteId);
+    const existing = instituteLeads.find((l) => normalizeIndianMobile(l.phone) === canonicalPhone);
+    if (existing) {
+      if (!options?.allowDuplicate) {
+        throw Object.assign(
+          new Error(
+            `Lead with mobile +91 ${canonicalPhone} already exists in this institute (${existing.studentName}).`,
+          ),
+          {
+            statusCode: 409,
+            code: 'DUPLICATE_LEAD',
+            existingLeadId: existing.id,
+            existingLeadName: existing.studentName,
+          },
+        );
+      }
+      const overrideReason = (options.duplicateReason || '').trim().slice(0, 240);
+      if (overrideReason.length < 3) {
+        throw new Error('Override reason (at least 3 characters) is required to create a duplicate lead.');
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const record: LeadRecord = {
       ...lead,
+      phone: `+91 ${canonicalPhone}`,
       id: `lead-${randomUUID()}`,
       createdAt: nowIso,
     };
@@ -807,21 +855,40 @@ export class TenantDataStore {
       entityType: 'lead',
       channel: 'Audit',
       actor: actorRole,
-      outcome: 'Lead created',
-      summary: 'Manual 5-minute follow-up task created. No automated message sent.',
+      outcome: existing ? 'Duplicate override approved' : 'Lead created',
+      summary: existing
+        ? `Manual duplicate override (existing lead: ${existing.id}) — ${(options?.duplicateReason || '').trim().slice(0, 200)}`
+        : 'Manual 5-minute follow-up task created. No automated message sent.',
       timestamp: nowIso,
     });
     this.logAudit({
       instituteId: record.instituteId,
       actorUserId,
       actorRole,
-      action: 'lead.created',
+      action: existing ? 'lead.duplicate_override' : 'lead.created',
       targetType: 'lead',
       targetId: record.id,
-      summary: `Lead created for ${record.courseInterest}.`,
+      summary: existing
+        ? `Created lead with duplicate override for ${canonicalPhone} (existing: ${existing.id}; reason: ${(options?.duplicateReason || '').trim().slice(0, 120)}).`
+        : `Lead created for ${record.courseInterest}.`,
     });
     this.flush();
     return record;
+  }
+
+  /**
+   * Read-only report of leads sharing the same canonical Indian mobile number within an institute.
+   * Never merges or deletes records automatically.
+   */
+  listDuplicateLeadsReport(
+    instituteId: string,
+    branchIds?: string[],
+  ): Array<{ phoneKey: string; count: number; leads: LeadRecord[] }> {
+    const groups = findDuplicateLeadGroups(this.listLeads(instituteId));
+    if (!branchIds || branchIds.length === 0) return groups;
+    return groups.filter((group) =>
+      group.leads.some((lead) => Boolean(lead.branchId && branchIds.includes(lead.branchId))),
+    );
   }
 
   listLeads(instituteId: string, branchIds?: string[]): LeadRecord[] {

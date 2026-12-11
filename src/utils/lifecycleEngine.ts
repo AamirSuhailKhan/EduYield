@@ -1,4 +1,4 @@
-import type { FeeAccountRecord, LeadRecord, TimelineInteraction } from './revenueLogic.ts';
+import { normalizeIndianMobile, type FeeAccountRecord, type LeadRecord, type TimelineInteraction } from './revenueLogic.ts';
 
 export type LifecycleStageSummary =
   | 'Enquiry Received'
@@ -18,6 +18,8 @@ export interface UnifiedStudentLifecycleProfile {
 }
 
 export function normalizeIndianPhoneKey(phone: string): string {
+  const canonical = normalizeIndianMobile(phone);
+  if (canonical) return canonical;
   const digits = phone.replace(/\D/g, '');
   return digits.length >= 10 ? digits.slice(-10) : digits;
 }
