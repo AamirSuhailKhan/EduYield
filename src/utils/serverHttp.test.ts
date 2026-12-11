@@ -18,7 +18,13 @@ const TOKENS: Record<string, AccessContext> = {
 
 async function withServer(
   run: (baseUrl: string, store: TenantDataStore) => Promise<void>,
-  opts: { enablePaymentWebhooks?: boolean; razorpayWebhookSecret?: string; superAdminUserIds?: string[] } = {},
+  opts: {
+    enablePaymentWebhooks?: boolean;
+    razorpayWebhookSecret?: string;
+    superAdminUserIds?: string[];
+    isProduction?: boolean;
+    firebaseAuthDomain?: string;
+  } = {},
 ) {
   const store = new TenantDataStore();
   const app = createApp({
@@ -27,6 +33,8 @@ async function withServer(
     enablePaymentWebhooks: opts.enablePaymentWebhooks ?? false,
     razorpayWebhookSecret: opts.razorpayWebhookSecret,
     superAdminUserIds: opts.superAdminUserIds,
+    isProduction: opts.isProduction,
+    firebaseAuthDomain: opts.firebaseAuthDomain,
     verifyToken: async (token) => {
       const actor = TOKENS[token];
       if (!actor) throw Object.assign(new Error('Invalid session.'), { statusCode: 401 });
@@ -67,6 +75,31 @@ test('HTTP security headers, disabled AI/webhooks default, and unauthenticated r
     const webhookDisabled = await fetch(`${baseUrl}/api/webhooks/razorpay`, { method: 'POST' });
     assert.equal(webhookDisabled.status, 503);
   });
+
+  // Production CSP & COOP popup checks (B1)
+  await withServer(
+    async (baseUrl) => {
+      const prodHealth = await fetch(`${baseUrl}/api/health`);
+      assert.equal(prodHealth.status, 200);
+      assert.equal(prodHealth.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
+      const csp = prodHealth.headers.get('content-security-policy') || '';
+      assert.match(csp, /frame-src https:\/\/accounts\.google\.com https:\/\/auth-stage\.firebaseapp\.com/);
+      assert.match(csp, /script-src 'self' https:\/\/apis\.google\.com/);
+      assert.match(csp, /connect-src[^;]*https:\/\/firestore\.googleapis\.com/);
+    },
+    { isProduction: true, firebaseAuthDomain: 'https://auth-stage.firebaseapp.com/' },
+  );
+
+  // Header-injection defense on malformed authDomain
+  await withServer(
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/health`);
+      const csp = res.headers.get('content-security-policy') || '';
+      assert.equal(csp.includes('evil.test'), false);
+      assert.match(csp, /frame-src https:\/\/accounts\.google\.com;/);
+    },
+    { isProduction: true, firebaseAuthDomain: 'evil.test; script-src *' },
+  );
 });
 
 test('HTTP multi-tenant isolation, staff invite/revocation, RBAC bounds, and DSAR export', async () => {

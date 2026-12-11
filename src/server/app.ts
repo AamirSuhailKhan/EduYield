@@ -39,6 +39,7 @@ export interface AppOptions {
   razorpayWebhookSecret?: string;
   superAdminUserIds?: string[];
   isProduction?: boolean;
+  firebaseAuthDomain?: string;
 }
 
 export function logSafeError(context: string, detail?: unknown) {
@@ -96,7 +97,16 @@ function resolveAllowedBranches(queryBranchId: string | undefined, memberBranchI
   return memberBranchIds.length > 0 ? memberBranchIds : undefined;
 }
 
-function cleanString(value: unknown, maxLen: number): string {
+function sanitizeHostname(raw: string | undefined): string | null {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
+  if (!cleaned || cleaned.length > 253) return null;
+  return /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(cleaned) ? cleaned : null;
+}
+
+export function cleanString(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, maxLen);
 }
@@ -177,15 +187,19 @@ export function createApp(options: AppOptions = {}) {
   );
 
   app.disable('x-powered-by');
+  const safeAuthDomain = sanitizeHostname(options.firebaseAuthDomain ?? process.env.VITE_FIREBASE_AUTH_DOMAIN);
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     if (isProd) {
+      const frameSrc = ['https://accounts.google.com', ...(safeAuthDomain ? [`https://${safeAuthDomain}`] : [])].join(' ');
+      const connectAuthOrigin = safeAuthDomain ? ` https://${safeAuthDomain}` : '';
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com wss://*.firebaseio.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        `default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com${connectAuthOrigin} wss://*.firebaseio.com; frame-src ${frameSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
       );
     }
     next();
