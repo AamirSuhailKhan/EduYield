@@ -49,13 +49,28 @@ async function startServer() {
       executor: pool,
       instanceKey: process.env.EDUYIELD_PG_INSTANCE_KEY || 'primary',
     });
+    const directUrl = (process.env.DIRECT_DATABASE_URL || '').trim();
+    const migrationPool =
+      directUrl && directUrl !== persistenceConfig.databaseUrl
+        ? new pgMod.Pool(resolvePgPoolConfig(directUrl, process.env))
+        : null;
+    const migrationPersistence = migrationPool
+      ? new PostgresTenantPersistence({
+          executor: migrationPool,
+          instanceKey: process.env.EDUYIELD_PG_INSTANCE_KEY || 'primary',
+        })
+      : pgPersistence;
     const migrationFiles = ['001_initial_schema.sql', '002_remediation_tables.sql', '003_durable_ops_and_epics.sql']
       .map((file) => {
         const fullPath = path.resolve(__dirname, 'docs', 'migrations', file);
         return fs.existsSync(fullPath) ? { version: file, sql: fs.readFileSync(fullPath, 'utf8') } : null;
       })
       .filter((entry): entry is { version: string; sql: string } => entry !== null);
-    await pgPersistence.applyMigrations(migrationFiles);
+    try {
+      await migrationPersistence.applyMigrations(migrationFiles);
+    } finally {
+      if (migrationPool) await migrationPool.end();
+    }
     const bridge = createPostgresSnapshotAdapter(pgPersistence);
     await bridge.hydrate();
     flushPostgres = () => bridge.flushPending();

@@ -271,16 +271,16 @@ export function resolvePgPoolConfig(
   databaseUrl: string,
   env: Record<string, string | undefined>,
 ): PgPoolRuntimeConfig {
-  const maxRaw = Number(env.PG_POOL_MAX || 10);
-  const max = Number.isInteger(maxRaw) && maxRaw >= 1 && maxRaw <= 100 ? maxRaw : 10;
+  const maxRaw = Number(env.PG_POOL_MAX || 5);
+  const max = Number.isInteger(maxRaw) && maxRaw >= 1 && maxRaw <= 100 ? maxRaw : 5;
   const wantsSsl =
     env.DATABASE_SSL === 'true' || /[?&]sslmode=(require|verify-ca|verify-full)\b/i.test(databaseUrl);
 
   return {
     connectionString: databaseUrl,
     max,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 20_000,
+    connectionTimeoutMillis: 15_000,
     ssl: wantsSsl
       ? { rejectUnauthorized: env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false' }
       : false,

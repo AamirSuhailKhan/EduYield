@@ -246,6 +246,15 @@ export class JsonFileTenantPersistence implements TenantPersistenceAdapter {
  * Managed PostgreSQL 15+ persistence adapter compatible with any standard `pg.Pool`,
  * Cloud SQL Connector, or Neon serverless executor without bundling heavy drivers by default.
  */
+function isTransientPgDisconnect(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof SnapshotVersionConflictError) return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  if (['ECONNRESET', 'ETIMEDOUT', 'EPIPE', '57P01', '57P03'].includes(code)) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /Connection terminated unexpectedly|socket hang up|read ECONNRESET/i.test(msg);
+}
+
 export class PostgresTenantPersistence {
   private readonly executor: SqlQueryExecutor;
   private readonly instanceKey: string;
@@ -406,31 +415,41 @@ export class PostgresTenantPersistence {
     const sha256 = createHash('sha256').update(canonicalJsonStringify(validated)).digest('hex');
     const expectedVersion = options?.expectedVersion ?? this.currentVersion;
 
-    const result = await this.withTransaction(async (client) => {
-      const lockRes = await client.query<{ version: number | string }>(
-        'SELECT version FROM eduyield_state_snapshots WHERE id = $1 FOR UPDATE',
-        [this.instanceKey],
-      );
-      const actualVersion = lockRes.rows[0] ? Number(lockRes.rows[0].version) : 0;
-      if (actualVersion !== expectedVersion) {
-        throw new SnapshotVersionConflictError(expectedVersion, actualVersion);
-      }
-      const nextVersion = actualVersion + 1;
-      await client.query(
-        `INSERT INTO eduyield_state_snapshots (id, version, sha256, snapshot_json, saved_at)
-         VALUES ($1, $2, $3, $4::jsonb, NOW())
-         ON CONFLICT (id) DO UPDATE
-         SET version = EXCLUDED.version,
-             sha256 = EXCLUDED.sha256,
-             snapshot_json = EXCLUDED.snapshot_json,
-             saved_at = NOW()`,
-        [this.instanceKey, nextVersion, sha256, serialized],
-      );
-      if (this.relationalSync) {
-        await syncSnapshotToRelationalTables(client, validated);
-      }
-      return { sha256, version: nextVersion };
-    });
+    const runTx = () =>
+      this.withTransaction(async (client) => {
+        const lockRes = await client.query<{ version: number | string }>(
+          'SELECT version FROM eduyield_state_snapshots WHERE id = $1 FOR UPDATE',
+          [this.instanceKey],
+        );
+        const actualVersion = lockRes.rows[0] ? Number(lockRes.rows[0].version) : 0;
+        if (actualVersion !== expectedVersion) {
+          throw new SnapshotVersionConflictError(expectedVersion, actualVersion);
+        }
+        const nextVersion = actualVersion + 1;
+        await client.query(
+          `INSERT INTO eduyield_state_snapshots (id, version, sha256, snapshot_json, saved_at)
+           VALUES ($1, $2, $3, $4::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE
+           SET version = EXCLUDED.version,
+               sha256 = EXCLUDED.sha256,
+               snapshot_json = EXCLUDED.snapshot_json,
+               saved_at = NOW()`,
+          [this.instanceKey, nextVersion, sha256, serialized],
+        );
+        if (this.relationalSync) {
+          await syncSnapshotToRelationalTables(client, validated);
+        }
+        return { sha256, version: nextVersion };
+      });
+
+    let result: { sha256: string; version: number };
+    try {
+      result = await runTx();
+    } catch (err) {
+      if (!isTransientPgDisconnect(err)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      result = await runTx();
+    }
 
     this.currentVersion = result.version;
     return result;

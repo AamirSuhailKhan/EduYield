@@ -11,9 +11,14 @@ import {
 import { createApp } from '../server/app.ts';
 import { InMemoryDurableJobQueue, PostgresDurableJobQueue } from './durableJobQueue.ts';
 import { buildOfficialReceiptPdfBuffer, computeB2bGstQuoteDesignOnly, OfficialReceiptPdfRenderer } from './pdfReceipt.ts';
-import { verifyPublicTurnstileToken } from './serverSecurity.ts';
+import { resolvePgPoolConfig, verifyPublicTurnstileToken } from './serverSecurity.ts';
 import { TenantDataStore } from './tenantEngine.ts';
-import { PostgresTenantPersistence, type SqlPoolClient, type SqlQueryExecutor } from './tenantPersistence.ts';
+import {
+  PostgresTenantPersistence,
+  SnapshotVersionConflictError,
+  type SqlPoolClient,
+  type SqlQueryExecutor,
+} from './tenantPersistence.ts';
 
 function wrapPgliteExecutor(db: PGlite): SqlQueryExecutor {
   const client: SqlPoolClient = {
@@ -798,4 +803,54 @@ test('Direct unit checks for PDF renderer, B2B GST quote, Payment/Messaging adap
     fetchFn: (async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as typeof fetch,
   });
   assert.equal(verifiedOk.ok, true);
+});
+
+test('Neon PgPool defaults & single transient disconnect retry never bypass 409 CAS', async () => {
+  const neonPool = resolvePgPoolConfig(
+    'postgresql://eduyield_owner:secret@ep-demo-123-pooler.ap-south-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require',
+    {},
+  );
+  assert.equal(neonPool.max, 5);
+  assert.equal(neonPool.idleTimeoutMillis, 20_000);
+  assert.equal(neonPool.connectionTimeoutMillis, 15_000);
+  assert.deepEqual(neonPool.ssl, { rejectUnauthorized: true });
+
+  const db = new PGlite();
+  const baseExecutor = wrapPgliteExecutor(db);
+  try {
+    const persistence = new PostgresTenantPersistence({ executor: baseExecutor, instanceKey: 'neon-retry' });
+    await persistence.ensureSnapshotTable();
+    const store = new TenantDataStore();
+
+    let dropOnce = true;
+    const flakyExecutor: SqlQueryExecutor = {
+      query: baseExecutor.query,
+      async connect() {
+        const inner = await baseExecutor.connect!();
+        return {
+          async query<T = Record<string, unknown>>(sql: string, params?: unknown[]) {
+            if (dropOnce && /SELECT version FROM eduyield_state_snapshots/i.test(sql)) {
+              dropOnce = false;
+              throw new Error('Connection terminated unexpectedly');
+            }
+            return inner.query<T>(sql, params);
+          },
+          release() {
+            inner.release?.();
+          },
+        };
+      },
+    };
+
+    const flakyPersistence = new PostgresTenantPersistence({ executor: flakyExecutor, instanceKey: 'neon-retry' });
+    const saved = await flakyPersistence.saveAsync(store.exportSnapshot());
+    assert.equal(saved.version, 1);
+
+    await assert.rejects(
+      flakyPersistence.saveAsync(store.exportSnapshot(), { expectedVersion: 99 }),
+      SnapshotVersionConflictError,
+    );
+  } finally {
+    await db.close();
+  }
 });

@@ -21,6 +21,7 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/scripts/start-production.mjs ./scripts/start-production.mjs
 COPY --from=builder /app/src/server ./src/server
+COPY --from=builder /app/src/integrations ./src/integrations
 COPY --from=builder /app/src/utils ./src/utils
 COPY --from=builder /app/docs/migrations ./docs/migrations
 

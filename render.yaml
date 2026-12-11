@@ -1,0 +1,70 @@
+# Render Free Web Service Blueprint (pair with Neon Postgres Free in AWS ap-south-1 Mumbai)
+# Connect GitHub repo on https://dashboard.render.com -> New -> Blueprint -> paste secrets below.
+services:
+  - type: web
+    name: eduyield
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --legacy-peer-deps && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DATABASE_SSL
+        value: "true"
+      - key: PG_POOL_MAX
+        value: "5"
+      - key: ALLOW_FILE_PERSISTENCE
+        value: "false"
+      - key: LEGACY_FIRESTORE_FALLBACK
+        value: "false"
+      - key: VITE_LEGACY_FIRESTORE_FALLBACK
+        value: "false"
+      - key: ENABLE_PHONE_AUTH
+        value: "false"
+      - key: VITE_ENABLE_PHONE_AUTH
+        value: "false"
+      - key: ENABLE_AI
+        value: "false"
+      - key: ENABLE_PAYMENT_WEBHOOKS
+        value: "false"
+      - key: ENABLE_RELATIONAL_SYNC
+        value: "false"
+      - key: ENABLE_PG_BOSS_QUEUE
+        value: "false"
+      - key: ENABLE_EXTENDED_STAGES
+        value: "false"
+      - key: ENABLE_PDF_RECEIPTS
+        value: "false"
+      - key: ENABLE_MESSAGING_ADAPTER
+        value: "false"
+      - key: ENABLE_TELEPHONY_WEBHOOKS
+        value: "false"
+      - key: ENABLE_META_LEAD_ADS
+        value: "false"
+      - key: ENABLE_B2B_BILLING
+        value: "false"
+      - key: ENABLE_SUPPORT_IMPERSONATION
+        value: "false"
+      - key: ENABLE_PUBLIC_CAPTCHA
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_DATABASE_URL
+        sync: false
+      - key: VITE_FIREBASE_API_KEY
+        sync: false
+      - key: VITE_FIREBASE_PROJECT_ID
+        sync: false
+      - key: VITE_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: VITE_FIREBASE_APP_ID
+        sync: false
+      - key: EDUYIELD_SUPER_ADMIN_UIDS
+        sync: false
