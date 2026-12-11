@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApp, logSafeError } from './src/server/app.ts';
-import { resolveProductionPersistenceConfig, validateServerEnvConfig } from './src/utils/serverSecurity.ts';
+import {
+  resolvePgPoolConfig,
+  resolveProductionPersistenceConfig,
+  validateServerEnvConfig,
+} from './src/utils/serverSecurity.ts';
 import { TenantDataStore } from './src/utils/tenantEngine.ts';
 import { PostgresRateLimitStore, type RateLimitStore } from './src/utils/rateLimiter.ts';
 import {
@@ -24,21 +28,24 @@ async function startServer() {
   const PORT = runtimeConfig.port;
 
   let persistence: TenantPersistenceAdapter;
-  let pgPool: (SqlQueryExecutor & { end?: () => Promise<void> }) | null = null;
+  let pgPool: import('pg').Pool | null = null;
+  let flushPostgres: (() => Promise<void>) | null = null;
 
   if (persistenceConfig.mode === 'postgres' && persistenceConfig.databaseUrl) {
-    const pgModuleName = 'pg';
-    const pgMod = (await import(pgModuleName).catch(() => null)) as {
-      Pool?: new (opts: { connectionString: string }) => SqlQueryExecutor & { end?: () => Promise<void> };
-    } | null;
+    const pgMod = await import('pg').catch(() => null);
     if (!pgMod?.Pool) {
       throw new Error(
-        'DATABASE_URL is configured, but the "pg" package is not installed yet (pending dependency approval). Install "pg" or set ALLOW_FILE_PERSISTENCE=true only for temporary local debugging.',
+        'DATABASE_URL is configured, but the "pg" driver could not be loaded.',
       );
     }
-    pgPool = new pgMod.Pool({ connectionString: persistenceConfig.databaseUrl });
+    const poolCfg = resolvePgPoolConfig(persistenceConfig.databaseUrl, process.env);
+    const pool = new pgMod.Pool(poolCfg);
+    pool.on('error', (err: Error) => {
+      logSafeError('postgres_pool_idle', err);
+    });
+    pgPool = pool;
     const pgPersistence = new PostgresTenantPersistence({
-      executor: pgPool,
+      executor: pool,
       instanceKey: process.env.EDUYIELD_PG_INSTANCE_KEY || 'primary',
     });
     const migrationFiles = ['001_initial_schema.sql', '002_remediation_tables.sql']
@@ -50,6 +57,7 @@ async function startServer() {
     await pgPersistence.applyMigrations(migrationFiles);
     const bridge = createPostgresSnapshotAdapter(pgPersistence);
     await bridge.hydrate();
+    flushPostgres = () => bridge.flushPending();
     persistence = bridge;
   } else {
     if (process.env.NODE_ENV === 'production') {
@@ -112,14 +120,15 @@ async function startServer() {
     shuttingDown = true;
     console.log(JSON.stringify({ level: 'info', event: 'server_shutdown', signal }));
     server.close(() => {
-      if (pgPool?.end) {
-        pgPool
-          .end()
-          .catch(() => undefined)
-          .finally(() => process.exit(0));
-      } else {
-        process.exit(0);
-      }
+      const cleanup = async () => {
+        if (flushPostgres) {
+          await flushPostgres().catch(() => undefined);
+        }
+        if (pgPool?.end) {
+          await pgPool.end().catch(() => undefined);
+        }
+      };
+      void cleanup().finally(() => process.exit(0));
     });
     setTimeout(() => process.exit(1), 5000).unref();
   };

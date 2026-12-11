@@ -4,6 +4,56 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { deflateRawSync } from 'node:zlib';
+
+function buildMinimalXlsxBase64() {
+  const xml = [
+    '<worksheet><sheetData>',
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>student</t></is></c><c r="B1" t="inlineStr"><is><t>guardian</t></is></c><c r="C1" t="inlineStr"><is><t>phone</t></is></c><c r="D1" t="inlineStr"><is><t>course</t></is></c><c r="E1" t="inlineStr"><is><t>source</t></is></c><c r="F1" t="inlineStr"><is><t>value</t></is></c></row>',
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>Sanya Iyer</t></is></c><c r="B2" t="inlineStr"><is><t>Karthik Iyer</t></is></c><c r="C2" t="inlineStr"><is><t>+91 97123 45678</t></is></c><c r="D2" t="inlineStr"><is><t>JEE Advanced</t></is></c><c r="E2" t="inlineStr"><is><t>Google Ads</t></is></c><c r="F2"><v>72000</v></c></row>',
+    '</sheetData></worksheet>',
+  ].join('');
+  const nameBuf = Buffer.from('xl/worksheets/sheet1.xml', 'utf8');
+  const raw = Buffer.from(xml, 'utf8');
+  const payload = deflateRawSync(raw);
+  let crc = 0xffffffff;
+  for (let i = 0; i < raw.length; i++) {
+    crc ^= raw[i];
+    for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  crc = (crc ^ 0xffffffff) >>> 0;
+
+  const lh = Buffer.alloc(30 + nameBuf.length);
+  lh.writeUInt32LE(0x04034b50, 0);
+  lh.writeUInt16LE(20, 4);
+  lh.writeUInt16LE(8, 8);
+  lh.writeUInt32LE(crc, 14);
+  lh.writeUInt32LE(payload.length, 18);
+  lh.writeUInt32LE(raw.length, 22);
+  lh.writeUInt16LE(nameBuf.length, 26);
+  nameBuf.copy(lh, 30);
+
+  const cd = Buffer.alloc(46 + nameBuf.length);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt16LE(8, 10);
+  cd.writeUInt32LE(crc, 16);
+  cd.writeUInt32LE(payload.length, 20);
+  cd.writeUInt32LE(raw.length, 24);
+  cd.writeUInt16LE(nameBuf.length, 28);
+  cd.writeUInt32LE(0, 42);
+  nameBuf.copy(cd, 46);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(lh.length + payload.length, 16);
+
+  return Buffer.concat([lh, payload, cd, eocd]).toString('base64');
+}
 
 function findBrowserExecutable() {
   const candidates = [
@@ -748,6 +798,41 @@ try {
     `,
   );
 
+  const xlsxSampleBase64 = buildMinimalXlsxBase64();
+  const xlsxUploadImportOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      const binStr = atob('${xlsxSampleBase64}');
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      const file = new File([bytes], 'leads-pilot.xlsx', {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const fileInput = document.querySelector('input[aria-label="Upload CSV or Excel file"]');
+      if (!fileInput) throw new Error('File upload input missing');
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+      await waitForCondition(
+        () => document.body.textContent?.includes('Loaded "leads-pilot.xlsx"'),
+        '.xlsx upload server conversion banner',
+      );
+      findButton('Apply Mapping & Run Audit').click();
+      const confirmXlsxBtn = await waitForCondition(
+        () => findButton('Confirm & Import 1 Record'),
+        'Enabled Confirm & Import 1 Record button for .xlsx',
+      );
+      confirmXlsxBtn.click();
+      await waitForCondition(
+        () => document.body.textContent?.includes('Imported 1 unique leads'),
+        '.xlsx import confirmation banner',
+      );
+      return true;
+    `,
+  );
+
   const parentPortalAndResolveOk = await cdp.evaluate(
     sessionId,
     `${runtimePrelude}
@@ -791,6 +876,7 @@ try {
     feePayHoldAndInstallmentOk,
     taskCallbackAndCompleteOk,
     inlineCsvThreeBadRowsRepairedOk,
+    xlsxUploadImportOk,
     parentPortalAndResolveOk,
   };
 
@@ -811,6 +897,7 @@ try {
   assert.equal(interactiveOutcome.feePayHoldAndInstallmentOk, true);
   assert.equal(interactiveOutcome.taskCallbackAndCompleteOk, true);
   assert.equal(interactiveOutcome.inlineCsvThreeBadRowsRepairedOk, true);
+  assert.equal(interactiveOutcome.xlsxUploadImportOk, true);
   assert.equal(interactiveOutcome.parentPortalAndResolveOk, true);
 
   console.log(

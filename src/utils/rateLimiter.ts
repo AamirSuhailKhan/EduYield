@@ -78,19 +78,19 @@ export class PostgresRateLimitStore implements RateLimitStore {
     const bucketKey = key.slice(0, 220);
     const res = await this.executor.query<{ window_start_ms: number | string; hit_count: number | string }>(
       `INSERT INTO rate_limit_counters (bucket_key, window_start_ms, hit_count, expires_at)
-       VALUES ($1, $2, 1, TO_TIMESTAMP(($2::double precision + $3::double precision) / 1000.0))
+       VALUES ($1, $2::bigint, 1, TO_TIMESTAMP(($2::bigint + $3::bigint)::double precision / 1000.0))
        ON CONFLICT (bucket_key) DO UPDATE
        SET
          hit_count = CASE
-           WHEN rate_limit_counters.window_start_ms + $3 <= $2 THEN 1
+           WHEN rate_limit_counters.window_start_ms + $3::bigint <= $2::bigint THEN 1
            ELSE rate_limit_counters.hit_count + 1
          END,
          window_start_ms = CASE
-           WHEN rate_limit_counters.window_start_ms + $3 <= $2 THEN $2
+           WHEN rate_limit_counters.window_start_ms + $3::bigint <= $2::bigint THEN $2::bigint
            ELSE rate_limit_counters.window_start_ms
          END,
          expires_at = CASE
-           WHEN rate_limit_counters.window_start_ms + $3 <= $2 THEN TO_TIMESTAMP(($2::double precision + $3::double precision) / 1000.0)
+           WHEN rate_limit_counters.window_start_ms + $3::bigint <= $2::bigint THEN TO_TIMESTAMP(($2::bigint + $3::bigint)::double precision / 1000.0)
            ELSE rate_limit_counters.expires_at
          END
        RETURNING window_start_ms, hit_count`,

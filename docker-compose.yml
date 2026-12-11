@@ -1,0 +1,22 @@
+# Local Staging Parity Stack: PostgreSQL 16 + EduYield Server
+# Start PostgreSQL: docker compose up -d postgres
+# Run multi-process concurrency test: DATABASE_URL=postgresql://eduyield:eduyield_dev_only@127.0.0.1:5432/eduyield node --experimental-strip-types scripts/test-postgres-integration.mjs
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: eduyield
+      POSTGRES_PASSWORD: eduyield_dev_only
+      POSTGRES_DB: eduyield
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eduyield -d eduyield"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - eduyield_pg_data:/var/lib/postgresql/data
+
+volumes:
+  eduyield_pg_data:

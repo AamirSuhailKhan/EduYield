@@ -254,3 +254,53 @@ export function resolveProductionPersistenceConfig(
     allowFileFallback,
   };
 }
+
+export interface PgPoolRuntimeConfig {
+  connectionString: string;
+  max: number;
+  idleTimeoutMillis: number;
+  connectionTimeoutMillis: number;
+  ssl: false | { rejectUnauthorized: boolean };
+}
+
+/**
+ * Resolves bounded PostgreSQL pool configuration with explicit TLS verification controls
+ * for managed cloud deployments (e.g. Cloud SQL / Neon / RDS in asia-south1).
+ */
+export function resolvePgPoolConfig(
+  databaseUrl: string,
+  env: Record<string, string | undefined>,
+): PgPoolRuntimeConfig {
+  const maxRaw = Number(env.PG_POOL_MAX || 10);
+  const max = Number.isInteger(maxRaw) && maxRaw >= 1 && maxRaw <= 100 ? maxRaw : 10;
+  const wantsSsl =
+    env.DATABASE_SSL === 'true' || /[?&]sslmode=(require|verify-ca|verify-full)\b/i.test(databaseUrl);
+
+  return {
+    connectionString: databaseUrl,
+    max,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+    ssl: wantsSsl
+      ? { rejectUnauthorized: env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false' }
+      : false,
+  };
+}
+
+/**
+ * Validates an optional Sentry DSN so telemetry fails closed if misconfigured
+ * and never transmits to non-HTTPS targets.
+ */
+export function validateSentryDsn(raw: string | undefined): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || isPlaceholderSecret(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.username || !parsed.pathname || parsed.pathname === '/') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}

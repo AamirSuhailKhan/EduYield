@@ -107,6 +107,24 @@ export interface TenantPersistenceAdapter {
   listBackupSnapshots?(): Array<Omit<BackupSnapshotMetadata, 'sha256'>>;
 }
 
+function canonicalJsonStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  const maybeToJson = value as { toJSON?: () => unknown };
+  if (typeof maybeToJson.toJSON === 'function') {
+    return canonicalJsonStringify(maybeToJson.toJSON());
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : canonicalJsonStringify(item))).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonStringify(obj[k])}`).join(',')}}`;
+}
+
 function validateSnapshotShape(parsed: TenantStoreSnapshot, sourceLabel: string): TenantStoreSnapshot {
   if (
     !parsed ||
@@ -352,8 +370,9 @@ export class PostgresTenantPersistence {
     const parsed = (
       typeof row.snapshot_json === 'string' ? JSON.parse(row.snapshot_json) : row.snapshot_json
     ) as TenantStoreSnapshot;
-    const actualSha = createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
-    if (actualSha !== row.sha256) {
+    const canonicalSha = createHash('sha256').update(canonicalJsonStringify(parsed)).digest('hex');
+    const rawSha = createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
+    if (canonicalSha !== row.sha256 && rawSha !== row.sha256) {
       throw new Error('PostgreSQL snapshot SHA-256 integrity mismatch.');
     }
     const version = Number(row.version) || 1;
@@ -375,7 +394,7 @@ export class PostgresTenantPersistence {
   ): Promise<{ sha256: string; version: number }> {
     const validated = validateSnapshotShape(snapshot, `postgres:${this.instanceKey}`);
     const serialized = JSON.stringify(validated);
-    const sha256 = createHash('sha256').update(serialized).digest('hex');
+    const sha256 = createHash('sha256').update(canonicalJsonStringify(validated)).digest('hex');
     const expectedVersion = options?.expectedVersion ?? this.currentVersion;
 
     const result = await this.withTransaction(async (client) => {
@@ -415,7 +434,8 @@ export function createPostgresSnapshotAdapter(pgPersistence: PostgresTenantPersi
   flushPending: () => Promise<void>;
 } {
   let hydrated: TenantStoreSnapshot | null = null;
-  let pendingWrite: Promise<unknown> = Promise.resolve();
+  let lastWriteError: Error | null = null;
+  let pendingWrite: Promise<void> = Promise.resolve();
 
   return {
     async hydrate() {
@@ -427,19 +447,28 @@ export function createPostgresSnapshotAdapter(pgPersistence: PostgresTenantPersi
     },
     save(snapshot: TenantStoreSnapshot) {
       hydrated = snapshot;
-      pendingWrite = pendingWrite.then(() => pgPersistence.saveAsync(snapshot));
-      pendingWrite.catch((err) => {
-        console.error(
-          JSON.stringify({
-            level: 'error',
-            event: 'postgres_snapshot_write_failed',
-            message: err instanceof Error ? err.message : 'Snapshot write failed.',
-          }),
-        );
-      });
+      pendingWrite = pendingWrite
+        .then(async () => {
+          await pgPersistence.saveAsync(snapshot);
+          lastWriteError = null;
+        })
+        .catch((err) => {
+          lastWriteError = err instanceof Error ? err : new Error(String(err));
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event:
+                err instanceof SnapshotVersionConflictError
+                  ? 'postgres_snapshot_version_conflict'
+                  : 'postgres_snapshot_write_failed',
+              message: lastWriteError.message,
+            }),
+          );
+        });
     },
     async flushPending() {
       await pendingWrite;
+      if (lastWriteError) throw lastWriteError;
     },
   };
 }

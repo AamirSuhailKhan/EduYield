@@ -22,6 +22,7 @@ COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/scripts/start-production.mjs ./scripts/start-production.mjs
 COPY --from=builder /app/src/server ./src/server
 COPY --from=builder /app/src/utils ./src/utils
+COPY --from=builder /app/docs/migrations ./docs/migrations
 
 RUN mkdir -p /app/.data && chown -R node:node /app/.data
 USER node

@@ -1,0 +1,72 @@
+# EduYield Staging / Production Cloud Run Service Template (India Region: asia-south1 / Mumbai)
+# Deploy command (never run without staging secrets & IAM review):
+#   gcloud builds submit --region=asia-south1 --tag asia-south1-docker.pkg.dev/PROJECT_ID/eduyield/app:VERSION .
+#   gcloud run services replace deploy/cloud-run-asia-south1.yaml --region=asia-south1
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: eduyield-staging
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "5"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 60
+      containers:
+        - image: asia-south1-docker.pkg.dev/REPLACE_PROJECT_ID/eduyield/app:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3000"
+            - name: TRUST_PROXY
+              value: "1"
+            - name: ALLOW_FILE_PERSISTENCE
+              value: "false"
+            - name: DATABASE_SSL
+              value: "true"
+            - name: PG_POOL_MAX
+              value: "10"
+            - name: ENABLE_AI
+              value: "false"
+            - name: ENABLE_PAYMENT_WEBHOOKS
+              value: "false"
+            - name: ENABLE_PHONE_AUTH
+              value: "false"
+            - name: LEGACY_FIRESTORE_FALLBACK
+              value: "false"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: eduyield-database-url
+                  key: latest
+            - name: SENTRY_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: eduyield-sentry-dsn
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            limits:
+              cpu: "1000m"
+              memory: 1024Mi

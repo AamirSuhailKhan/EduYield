@@ -1,4 +1,6 @@
 import express from 'express';
+import { parseXlsxBufferToCsv } from '../utils/xlsxImport.ts';
+import { attachTelemetryMiddleware, TelemetryTracker } from '../utils/telemetry.ts';
 import { buildProductionCsp } from './csp.ts';
 import { checkLeadIntakeFields } from '../utils/leadIntake.ts';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
@@ -55,6 +57,7 @@ export interface AppOptions {
   rateLimitStore?: RateLimitStore;
   trustProxy?: TrustProxySetting;
   appCheckEnabled?: boolean;
+  sentryDsn?: string;
 }
 
 export function logSafeError(context: string, detail?: unknown) {
@@ -172,6 +175,10 @@ export function createApp(options: AppOptions = {}) {
     app.set('trust proxy', trustProxy);
   }
   const limiterStore: RateLimitStore = options.rateLimitStore ?? new InMemoryRateLimitStore();
+  const telemetry = new TelemetryTracker({
+    sentryDsn: options.sentryDsn ?? process.env.SENTRY_DSN,
+  });
+  app.use(attachTelemetryMiddleware(telemetry));
 
   async function enforceRateLimit(
     res: express.Response,
@@ -490,7 +497,19 @@ export function createApp(options: AppOptions = {}) {
   app.get('/api/admin/overview', async (req, res) => {
     const actor = await requireSuperAdmin(req, res);
     if (!actor) return;
-    res.json({ summary: store.getPlatformAdminSummary(actor.userId) });
+    res.json({
+      summary: store.getPlatformAdminSummary(actor.userId),
+      telemetry: telemetry.getSnapshot(),
+    });
+  });
+
+  app.get('/api/admin/telemetry', async (req, res) => {
+    const actor = await requireSuperAdmin(req, res);
+    if (!actor) return;
+    res.json({
+      telemetry: telemetry.getSnapshot(),
+      recentErrors: telemetry.listRecentErrors(),
+    });
   });
 
   app.get('/api/admin/demo-requests', async (req, res) => {
@@ -1079,6 +1098,38 @@ export function createApp(options: AppOptions = {}) {
         res.json({ account });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Reconciliation update error.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/imports/parse-xlsx',
+    express.raw({
+      type: [
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'application/octet-stream',
+      ],
+      limit: '2mb',
+    }),
+    async (req, res) => {
+      const ok = await enforceRateLimit(res, {
+        scope: 'xlsx_parse',
+        key: req.ip || 'unknown',
+        windowMs: 15 * 60 * 1000,
+        max: 30,
+        failClosed: false,
+        message: 'Too many workbook upload conversions. Please retry in a few minutes.',
+      });
+      if (!ok) return;
+      try {
+        if (!Buffer.isBuffer(req.body)) {
+          res.status(400).json({ error: 'Send raw .xlsx file bytes with application/vnd.openxmlformats-officedocument.spreadsheetml.sheet content type.' });
+          return;
+        }
+        const parsed = parseXlsxBufferToCsv(req.body);
+        res.json(parsed);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to parse .xlsx workbook.' });
       }
     },
   );
@@ -1997,7 +2048,14 @@ export function createApp(options: AppOptions = {}) {
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });
   });
-  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    void telemetry.captureSafeError({
+      context: 'express_error_handler',
+      error,
+      requestId: typeof res.locals.requestId === 'string' ? res.locals.requestId : undefined,
+      traceId: typeof res.locals.traceId === 'string' ? res.locals.traceId : undefined,
+      path: req.path,
+    });
     if (error && typeof error === 'object' && 'statusCode' in error) {
       const statusCode = (error as { statusCode?: unknown }).statusCode;
       if (statusCode === 409) {

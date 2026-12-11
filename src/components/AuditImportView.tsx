@@ -215,13 +215,45 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
     setImportedBanner(null);
   }
 
-  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (/\.xlsx?$/i.test(file.name)) {
-      setImportedBanner(
-        '.xlsx upload is disabled pending approved exceljs package installation (Rule 7; legacy SheetJS xlsx excluded due to advisories). Export CSV from Excel first.',
-      );
+    if (/\.xls$/i.test(file.name)) {
+      setImportedBanner('Legacy binary .xls format is unsupported. Save as .xlsx or .csv in Excel first.');
+      return;
+    }
+    if (/\.xlsx$/i.test(file.name)) {
+      if (file.size > 2_000_000) {
+        setImportedBanner('Excel .xlsx file exceeds 2 MB maximum limit.');
+        return;
+      }
+      try {
+        const buffer = await file.arrayBuffer();
+        const res = await fetch('/api/imports/parse-xlsx', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+          body: buffer,
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          csvText?: string;
+          sheetName?: string;
+          rowCount?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.csvText) {
+          throw new Error(data.error || `Unable to convert .xlsx file (HTTP ${res.status}).`);
+        }
+        setCsvText(data.csvText);
+        setAuditResult(null);
+        setInspection(null);
+        setRowEdits({});
+        setImportedBanner(
+          `Loaded "${file.name}" (sheet "${data.sheetName || 'Sheet1'}", ${data.rowCount ?? 0} rows). Review column mappings below before running audit.`,
+        );
+      } catch (err) {
+        setImportedBanner(err instanceof Error ? err.message : 'Unable to parse uploaded .xlsx workbook.');
+      }
       return;
     }
     if (file.size > MAX_CSV_IMPORT_BYTES) {
@@ -515,17 +547,17 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8F9FB] border border-slate-200 rounded-lg px-3 py-2 text-xs">
             <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700">
-              <span>Upload `.csv` file (max 1 MB / {MAX_CSV_IMPORT_ROWS} rows):</span>
+              <span>Upload `.csv` or `.xlsx` (max 2 MB / {MAX_CSV_IMPORT_ROWS} rows):</span>
               <input
                 type="file"
-                accept=".csv,text/csv"
-                aria-label="Upload CSV file"
-                onChange={handleFileUpload}
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                aria-label="Upload CSV or Excel file"
+                onChange={(e) => void handleFileUpload(e)}
                 className="text-xs file:mr-2 file:py-1 file:px-2.5 file:rounded file:border file:border-slate-200 file:bg-white file:text-slate-700 hover:file:bg-slate-50"
               />
             </label>
             <span className="text-[11px] text-slate-500">
-              .xlsx parser awaits approved <code className="font-mono">exceljs</code> dependency (Rule 7).
+              Safe in-memory OpenXML <code className="font-mono">.xlsx</code> &amp; formula neutralization active.
             </span>
           </div>
 

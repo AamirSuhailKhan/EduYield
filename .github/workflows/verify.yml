@@ -1,18 +1,69 @@
 name: Verify candidate
 on: [push, pull_request]
+
 jobs:
   check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: eduyield
+          POSTGRES_PASSWORD: eduyield_ci_password
+          POSTGRES_DB: eduyield
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U eduyield -d eduyield"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify non-Docker production dependencies & server start check (--omit=dev)
+        run: |
+          npm ci --omit=dev --legacy-peer-deps
+          test -f node_modules/tsx/dist/cli.mjs
+          node -e "import('pg').then((m) => { if (!m.default?.Pool) process.exit(1); })"
+      - name: Install full dev & test workspace dependencies
+        run: npm ci --legacy-peer-deps
+      - name: Audit production dependencies (0 advisories required)
+        run: npm audit --omit=dev
+      - name: TypeScript lint & Firestore security rules lint
+        run: npm run lint
+      - name: Unit, PGlite PostgreSQL, telemetry, XLSX & HTTP E2E tests
+        run: npm test
+      - name: Production Vite bundle build & size/Firestore gate
+        run: npm run build
+      - name: Production syntax, backup restore & HTTP smoke verification
+        run: npm run verify:prod
+      - name: Live PostgreSQL 16 two-process CAS concurrency & cross-process rate limit test
+        env:
+          DATABASE_URL: postgresql://eduyield:eduyield_ci_password@127.0.0.1:5432/eduyield
+        run: node --experimental-strip-types scripts/test-postgres-integration.mjs
+      - name: 10,000-record restore drill & 1,000-request load benchmark
+        run: npm run benchmark
+      - name: Headless Chrome interactive E2E browser suite
+        env:
+          CI: 'true'
+          EDUYIELD_REQUIRE_BROWSER: 'true'
+        run: npm run test:browser
+
+  firebase-emulator:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
       - run: npm ci --legacy-peer-deps
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-      - run: node scripts/check-syntax.cjs
-      - run: node --experimental-strip-types scripts/verify-backup-and-migration.mjs
-      - run: node scripts/smoke-production-server.mjs
-      - run: node scripts/e2e-browser-check.mjs
+      - name: Execute Firebase Auth & Firestore Security Rules smoke suite (EY-004)
+        run: npx --yes firebase-tools emulators:exec --only auth,firestore --project demo-eduyield "node scripts/emulator-smoke.mjs"

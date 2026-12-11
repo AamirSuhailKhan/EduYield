@@ -22,16 +22,27 @@ npm run dev
 
 ### Production Server Start
 ```sh
-# Cross-platform (Windows, macOS, Linux):
+# Cross-platform (Windows, macOS, Linux, non-Docker --omit=dev):
+npm ci --omit=dev --legacy-peer-deps
 npm run build
 npm run start
 
 # Full build + production smoke verification:
 npm run verify:prod
 
+# Local PostgreSQL 16 + live two-process CAS / rate-limit test:
+docker compose up -d postgres
+DATABASE_URL=postgresql://eduyield:eduyield_dev_only@127.0.0.1:5432/eduyield node --experimental-strip-types scripts/test-postgres-integration.mjs
+
+# 10,000-record SHA-256 backup/restore drill & 1,000-request load benchmark:
+npm run benchmark
+
+# Cloud Run India staging deployment manifest (asia-south1 / Mumbai):
+# See deploy/cloud-run-asia-south1.yaml
+
 # Docker Container (non-root Node 22 image):
 docker build -t eduyield-app .
-docker run -p 3000:3000 -e NODE_ENV=production eduyield-app
+docker run -p 3000:3000 -e NODE_ENV=production -e DATABASE_URL=postgresql://... eduyield-app
 ```
 
 ---
@@ -43,8 +54,12 @@ docker run -p 3000:3000 -e NODE_ENV=production eduyield-app
   - `VITE_BUSINESS_EMAIL` (optional public contact link)
 - **Server-Only:**
   - `PORT` (default `3000`)
-  - `EDUYIELD_DATA_FILE` (default `.data/eduyield-tenants.json`; single-node persistence path; inject `PostgresTenantPersistence` for multi-instance cloud deploys)
+  - `DATABASE_URL` (PostgreSQL connection URL; `DATABASE_SSL=true` & `PG_POOL_MAX=10` for managed TLS pools)
+  - `ALLOW_FILE_PERSISTENCE=false` (never enable in multi-instance production)
+  - `TRUST_PROXY` (`0`, `'loopback'`, or `1..10`; wildcard `'true'` rejected)
+  - `EDUYIELD_DATA_FILE` (default `.data/eduyield-tenants.json` for single-node local dev)
   - `EDUYIELD_SUPER_ADMIN_UIDS` (comma-separated MFA-verified Firebase UIDs authorized for `/api/admin/*`)
+  - `SENTRY_DSN` (optional HTTPS DSN for PII-scrubbed error forwarding; W3C `traceparent` + `X-Request-Id` telemetry active on all `/api/*` routes)
   - `ENABLE_AI` (`false` by default), `GEMINI_API_KEY`, `GEMINI_MODEL`
   - `ENABLE_PAYMENT_WEBHOOKS` (`false` by default), `RAZORPAY_WEBHOOK_SECRET`
 

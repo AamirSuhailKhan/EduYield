@@ -7,7 +7,7 @@
 
 BEGIN;
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- Uses PostgreSQL 13+ built-in core gen_random_uuid() without requiring superuser CREATE EXTENSION privileges.
 
 -- 1. Tenants, Branches & Academic Sessions
 CREATE TABLE IF NOT EXISTS tenants (
