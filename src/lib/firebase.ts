@@ -10,6 +10,9 @@ const config = cloudConfigured ? {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 } : {apiKey: 'demo-only-not-a-real-key', projectId: 'demo-eduyield', appId: 'demo'};
 const app = getApps().length ? getApp() : initializeApp(config);
+export const legacyFirestoreFallbackEnabled =
+  (typeof __LEGACY_FIRESTORE_FALLBACK__ !== 'undefined' && __LEGACY_FIRESTORE_FALLBACK__ === true) ||
+  import.meta.env.VITE_LEGACY_FIRESTORE_FALLBACK === 'true';
 export const db = getFirestore(app, import.meta.env.VITE_FIRESTORE_DATABASE_ID || '(default)');
 export const auth = getAuth(app);
 export const signInWithGoogle = () => {

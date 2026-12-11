@@ -132,6 +132,7 @@ export interface RuntimeEnvSummary {
   aiEnabled: boolean;
   paymentWebhooksEnabled: boolean;
   superAdminConfigured: boolean;
+  legacyFirestoreFallback: boolean;
 }
 
 function isPlaceholderSecret(val: string | undefined): boolean {
@@ -174,10 +175,14 @@ export function validateServerEnvConfig(env: Record<string, string | undefined>)
         .filter(Boolean).length > 0,
   );
 
+  const legacyFirestoreFallback =
+    env.LEGACY_FIRESTORE_FALLBACK === 'true' || env.VITE_LEGACY_FIRESTORE_FALLBACK === 'true';
+
   return {
     port,
     aiEnabled,
     paymentWebhooksEnabled,
     superAdminConfigured,
+    legacyFirestoreFallback,
   };
 }

@@ -5,7 +5,12 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
+  const legacyFirestoreFallback =
+    process.env.LEGACY_FIRESTORE_FALLBACK === 'true' || process.env.VITE_LEGACY_FIRESTORE_FALLBACK === 'true';
   return {
+    define: {
+      __LEGACY_FIRESTORE_FALLBACK__: JSON.stringify(legacyFirestoreFallback),
+    },
     plugins: [
       react(),
       tailwindcss(),

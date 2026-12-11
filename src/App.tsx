@@ -18,7 +18,7 @@ import {
   Lock,
   Users,
 } from 'lucide-react';
-import { auth, cloudConfigured, logOut, signInWithGoogle } from './lib/firebase';
+import { auth, cloudConfigured, legacyFirestoreFallbackEnabled, logOut, signInWithGoogle } from './lib/firebase';
 import {
   commitChanges,
   fetchWorkspaceData,
@@ -363,20 +363,33 @@ function EduYieldWorkspace() {
         }
 
         if (!hasServerTenants) {
-          try {
-            await syncUserProfile({
-              uid: nextUser.uid,
-              email: nextUser.email || '',
-              displayName: nextUser.displayName || 'Owner',
-              role: 'Owner',
-            });
-            const snap = await fetchWorkspaceData(nextUser.uid);
-            if (version === generation.current) applySnapshot(snap);
-          } catch (firestoreErr) {
+          if (!legacyFirestoreFallbackEnabled) {
             if (apiReachable) {
-              if (version === generation.current) setCloudNeedsSeed(true);
+              if (version === generation.current) {
+                setServerRbacMode(true);
+                setCloudNeedsSeed(true);
+              }
             } else {
-              throw firestoreErr;
+              throw new Error(
+                'Server RBAC API is unavailable and legacy browser Firestore fallback is disabled.',
+              );
+            }
+          } else {
+            try {
+              await syncUserProfile({
+                uid: nextUser.uid,
+                email: nextUser.email || '',
+                displayName: nextUser.displayName || 'Owner',
+                role: 'Owner',
+              });
+              const snap = await fetchWorkspaceData(nextUser.uid);
+              if (version === generation.current) applySnapshot(snap);
+            } catch (firestoreErr) {
+              if (apiReachable) {
+                if (version === generation.current) setCloudNeedsSeed(true);
+              } else {
+                throw firestoreErr;
+              }
             }
           }
         }
@@ -582,6 +595,9 @@ function EduYieldWorkspace() {
 
   async function save(changes: Change[], local: () => void) {
     if (user) {
+      if (!legacyFirestoreFallbackEnabled) {
+        throw new Error('Legacy client Firestore fallback is disabled. Use an authenticated server RBAC tenant.');
+      }
       const uid = user.uid;
       await commitChanges(uid, changes);
       try {
@@ -811,6 +827,9 @@ function EduYieldWorkspace() {
         summary: `₹${amount} via ${mode} (Ref: ${normalizedRef}). Bank verification pending.`,
       });
       if (user) {
+        if (!legacyFirestoreFallbackEnabled) {
+          throw new Error('Legacy client Firestore fallback is disabled. Use an authenticated server RBAC tenant.');
+        }
         const uid = user.uid;
         await recordManualPayment(uid, target, amount, mode, normalizedRef, entry);
         try {
