@@ -7,9 +7,12 @@ import { defineConfig } from 'vite';
 export default defineConfig(() => {
   const legacyFirestoreFallback =
     process.env.LEGACY_FIRESTORE_FALLBACK === 'true' || process.env.VITE_LEGACY_FIRESTORE_FALLBACK === 'true';
+  const phoneAuthEnabled =
+    process.env.ENABLE_PHONE_AUTH === 'true' || process.env.VITE_ENABLE_PHONE_AUTH === 'true';
   return {
     define: {
       __LEGACY_FIRESTORE_FALLBACK__: JSON.stringify(legacyFirestoreFallback),
+      __ENABLE_PHONE_AUTH__: JSON.stringify(phoneAuthEnabled),
     },
     plugins: [
       react(),

@@ -47,6 +47,7 @@ export interface AppOptions {
   firebaseAuthDomain?: string;
   rateLimitStore?: RateLimitStore;
   trustProxy?: boolean | number | string;
+  appCheckEnabled?: boolean;
 }
 
 export function logSafeError(context: string, detail?: unknown) {
@@ -127,11 +128,19 @@ export async function verifyFirebaseBearerToken(bearer: string): Promise<AccessC
     throw Object.assign(new Error('Invalid session.'), { statusCode: 401 });
   }
   const payload = (await result.json()) as {
-    users?: Array<{ localId: string; email?: string; emailVerified: boolean; disabled?: boolean }>;
+    users?: Array<{ localId: string; email?: string; emailVerified: boolean; phoneNumber?: string; disabled?: boolean }>;
   };
   const user = payload.users?.[0];
+  const signInProvider =
+    claims.firebase && typeof claims.firebase === 'object' && 'sign_in_provider' in claims.firebase
+      ? String((claims.firebase as { sign_in_provider?: unknown }).sign_in_provider || '')
+      : '';
+  const phoneAuthActive = process.env.ENABLE_PHONE_AUTH === 'true';
+  const verifiedViaEmail = Boolean(user?.emailVerified);
+  const verifiedViaPhone = Boolean(phoneAuthActive && signInProvider === 'phone' && user?.phoneNumber);
   if (
-    !user?.emailVerified ||
+    !user ||
+    (!verifiedViaEmail && !verifiedViaPhone) ||
     user.disabled ||
     claims.aud !== projectId ||
     claims.sub !== user.localId ||
@@ -145,7 +154,7 @@ export async function verifyFirebaseBearerToken(bearer: string): Promise<AccessC
   return {
     userId: user.localId,
     email: user.email || String(claims.email || ''),
-    emailVerified: Boolean(user.emailVerified),
+    emailVerified: true,
     mfaVerified: Boolean(
       claims.firebase &&
         typeof claims.firebase === 'object' &&
@@ -200,6 +209,7 @@ export function createApp(options: AppOptions = {}) {
 
   app.disable('x-powered-by');
   const safeAuthDomain = sanitizeHostname(options.firebaseAuthDomain ?? process.env.VITE_FIREBASE_AUTH_DOMAIN);
+  const appCheckActive = options.appCheckEnabled ?? Boolean(process.env.VITE_FIREBASE_APP_CHECK_SITE_KEY?.trim());
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -207,11 +217,13 @@ export function createApp(options: AppOptions = {}) {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     if (isProd) {
-      const frameSrc = ['https://accounts.google.com', ...(safeAuthDomain ? [`https://${safeAuthDomain}`] : [])].join(' ');
+      const recaptchaOrigins = appCheckActive ? ' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/' : '';
+      const frameSrc = ['https://accounts.google.com', ...(safeAuthDomain ? [`https://${safeAuthDomain}`] : [])]
+        .join(' ') + recaptchaOrigins;
       const connectAuthOrigin = safeAuthDomain ? ` https://${safeAuthDomain}` : '';
       res.setHeader(
         'Content-Security-Policy',
-        `default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com${connectAuthOrigin} wss://*.firebaseio.com; frame-src ${frameSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
+        `default-src 'self'; script-src 'self' https://apis.google.com${recaptchaOrigins}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com${connectAuthOrigin} wss://*.firebaseio.com; frame-src ${frameSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
       );
     }
     next();

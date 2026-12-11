@@ -32,7 +32,19 @@ import {
   type ServerConsentEntry,
   type ServerTenantEntry,
 } from '../lib/tenantApiClient';
-import type {
+import type { MultiFactorInfo, TotpSecret } from 'firebase/auth';
+import {
+  auth,
+  beginSmsMfaEnrollment,
+  beginTotpMfaEnrollment,
+  completeSmsMfaEnrollment,
+  completeTotpMfaEnrollment,
+  listEnrolledMfaFactors,
+  phoneAuthEnabled,
+  resendCurrentUserEmailVerification,
+  unenrollMfaFactor,
+} from '../lib/firebase';
+import {
   AcademicSessionRecord,
   CourseCatalogEntry,
   PlatformAdminSummary,
@@ -89,6 +101,16 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
   const [dryRunChannel, setDryRunChannel] = useState<'WhatsApp' | 'SMS' | 'Call'>('WhatsApp');
   const [health, setHealth] = useState<ServerHealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+
+  // B7 In-App MFA Enrollment & Email Verification state
+  const [mfaFactors, setMfaFactors] = useState<readonly MultiFactorInfo[]>(() => listEnrolledMfaFactors());
+  const [totpSetup, setTotpSetup] = useState<{ secret: TotpSecret; secretKey: string; otpAuthUri: string } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [smsMfaPhone, setSmsMfaPhone] = useState('');
+  const [smsMfaVerificationId, setSmsMfaVerificationId] = useState<string | null>(null);
+  const [smsMfaCode, setSmsMfaCode] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaFeedback, setMfaFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Authenticated Server RBAC, Branches, Consent, DSAR & Audit state
   const [serverTenants, setServerTenants] = useState<ServerTenantEntry[]>([]);
@@ -1504,6 +1526,269 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
             </span>
           ))}
         </div>
+      </section>
+
+      {/* Account Security & In-App MFA Enrollment (B7) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#0F4C3A]" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Account Authentication &amp; In-App MFA Enrollment (TOTP / SMS)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Mandatory admin MFA enforcement remains non-blocking in tenant workflows until staging enrollment verification passes end to end.
+              </p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 text-xs rounded-full bg-slate-100 text-slate-700 font-medium">
+            {mfaFactors.length > 0 ? `${mfaFactors.length} MFA Factor(s) Enrolled` : 'No MFA Enrolled'}
+          </span>
+        </div>
+
+        <div id="gov-mfa-recaptcha" className="hidden" />
+
+        {mfaFeedback && (
+          <div
+            role={mfaFeedback.ok ? 'status' : 'alert'}
+            className={`p-3 rounded-lg border text-xs ${
+              mfaFeedback.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            {mfaFeedback.text}
+          </div>
+        )}
+
+        {isDemo || !auth.currentUser ? (
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            Sign in with Staff Email/Password or Google to enroll TOTP authenticator MFA or manage account second factors.
+          </div>
+        ) : (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
+              <div>
+                <div className="font-semibold text-slate-900">{auth.currentUser.email || auth.currentUser.phoneNumber || auth.currentUser.uid}</div>
+                <div className="text-slate-500">
+                  Email Verified: {auth.currentUser.emailVerified ? 'Yes' : 'Pending verification'} · Phone OTP Flag:{' '}
+                  {phoneAuthEnabled ? 'Enabled' : 'Disabled (ENABLE_PHONE_AUTH=false)'}
+                </div>
+              </div>
+              {!auth.currentUser.emailVerified && auth.currentUser.email && (
+                <button
+                  type="button"
+                  disabled={mfaBusy}
+                  onClick={() =>
+                    void (async () => {
+                      setMfaBusy(true);
+                      try {
+                        await resendCurrentUserEmailVerification();
+                        setMfaFeedback({ ok: true, text: 'Verification link sent to your institutional email.' });
+                      } catch (err) {
+                        setMfaFeedback({ ok: false, text: err instanceof Error ? err.message : 'Unable to resend verification.' });
+                      } finally {
+                        setMfaBusy(false);
+                      }
+                    })()
+                  }
+                  className="px-3 py-1.5 border border-slate-300 bg-white rounded-lg font-medium hover:bg-slate-50"
+                >
+                  Resend Verification Email
+                </button>
+              )}
+            </div>
+
+            {mfaFactors.length > 0 && (
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {mfaFactors.map((factor) => (
+                  <div key={factor.uid} className="p-3 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-slate-900">{factor.displayName || 'Second Factor'}</span>{' '}
+                      <span className="font-mono text-slate-500">({factor.factorId})</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={mfaBusy}
+                      onClick={() =>
+                        void (async () => {
+                          setMfaBusy(true);
+                          try {
+                            await unenrollMfaFactor(factor.uid);
+                            setMfaFactors(listEnrolledMfaFactors());
+                            setMfaFeedback({ ok: true, text: `Removed MFA factor ${factor.displayName || factor.uid}.` });
+                          } catch (err) {
+                            setMfaFeedback({ ok: false, text: err instanceof Error ? err.message : 'Unable to unenroll factor (recent sign-in required).' });
+                          } finally {
+                            setMfaBusy(false);
+                          }
+                        })()
+                      }
+                      className="px-2.5 py-1 border border-red-200 text-red-700 rounded hover:bg-red-50"
+                    >
+                      Unenroll
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="border border-slate-200 rounded-lg p-4 space-y-3">
+                <div className="font-semibold text-slate-900">1. Enroll Authenticator App (TOTP MFA)</div>
+                {!totpSetup ? (
+                  <button
+                    type="button"
+                    disabled={mfaBusy}
+                    onClick={() =>
+                      void (async () => {
+                        setMfaBusy(true);
+                        setMfaFeedback(null);
+                        try {
+                          const setup = await beginTotpMfaEnrollment();
+                          setTotpSetup(setup);
+                        } catch (err) {
+                          setMfaFeedback({ ok: false, text: err instanceof Error ? err.message : 'Unable to start TOTP setup (reauthenticate if prompted).' });
+                        } finally {
+                          setMfaBusy(false);
+                        }
+                      })()
+                    }
+                    className="px-3.5 py-2 font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D]"
+                  >
+                    Generate TOTP Secret
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void (async () => {
+                        setMfaBusy(true);
+                        try {
+                          await completeTotpMfaEnrollment(totpSetup.secret, totpCode);
+                          setTotpSetup(null);
+                          setTotpCode('');
+                          setMfaFactors(listEnrolledMfaFactors());
+                          setMfaFeedback({ ok: true, text: 'Authenticator TOTP MFA enrolled cleanly.' });
+                        } catch (err) {
+                          setMfaFeedback({ ok: false, text: err instanceof Error ? err.message : 'Invalid TOTP verification code.' });
+                        } finally {
+                          setMfaBusy(false);
+                        }
+                      })();
+                    }}
+                    className="space-y-2.5"
+                  >
+                    <div className="p-2.5 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] break-all">
+                      <div><strong>Secret Key:</strong> {totpSetup.secretKey}</div>
+                      <div className="mt-1 text-slate-500">{totpSetup.otpAuthUri}</div>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        required
+                        minLength={6}
+                        maxLength={6}
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                        placeholder="Enter 6-digit app code"
+                        className="flex-1 border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono-num"
+                      />
+                      <button
+                        type="submit"
+                        disabled={mfaBusy}
+                        className="px-3 py-1.5 font-medium text-white bg-[#0F4C3A] rounded-lg"
+                      >
+                        Confirm TOTP
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              <div className="border border-slate-200 rounded-lg p-4 space-y-3">
+                <div className="font-semibold text-slate-900">2. Enroll SMS Second Factor (Gated)</div>
+                {!phoneAuthEnabled ? (
+                  <p className="text-slate-600">
+                    SMS MFA enrollment stays gated behind <code className="font-mono">ENABLE_PHONE_AUTH=true</code> until Indian carrier SMS delivery and DLT sender verification are complete.
+                  </p>
+                ) : !smsMfaVerificationId ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void (async () => {
+                        setMfaBusy(true);
+                        try {
+                          const { verificationId } = await beginSmsMfaEnrollment(smsMfaPhone, 'gov-mfa-recaptcha');
+                          setSmsMfaVerificationId(verificationId);
+                          setMfaFeedback({ ok: true, text: 'Verification SMS sent to +91 mobile.' });
+                        } catch (err) {
+                          setMfaFeedback({ ok: false, text: err instanceof Error ? err.message : 'Unable to send SMS MFA code.' });
+                        } finally {
+                          setMfaBusy(false);
+                        }
+                      })();
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      required
+                      value={smsMfaPhone}
+                      onChange={(e) => setSmsMfaPhone(e.target.value)}
+                      placeholder="+91 9876543210"
+                      className="flex-1 border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono-num"
+                    />
+                    <button
+                      type="submit"
+                      disabled={mfaBusy}
+                      className="px-3 py-1.5 font-medium text-white bg-[#0F4C3A] rounded-lg"
+                    >
+                      Send SMS Code
+                    </button>
+                  </form>
+                ) : (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void (async () => {
+                        setMfaBusy(true);
+                        try {
+                          await completeSmsMfaEnrollment(smsMfaVerificationId, smsMfaCode);
+                          setSmsMfaVerificationId(null);
+                          setSmsMfaCode('');
+                          setMfaFactors(listEnrolledMfaFactors());
+                          setMfaFeedback({ ok: true, text: 'SMS MFA factor enrolled.' });
+                        } catch (err) {
+                          setMfaFeedback({ ok: false, text: err instanceof Error ? err.message : 'Invalid SMS code.' });
+                        } finally {
+                          setMfaBusy(false);
+                        }
+                      })();
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      required
+                      minLength={6}
+                      maxLength={6}
+                      value={smsMfaCode}
+                      onChange={(e) => setSmsMfaCode(e.target.value)}
+                      placeholder="6-digit OTP"
+                      className="flex-1 border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono-num"
+                    />
+                    <button
+                      type="submit"
+                      disabled={mfaBusy}
+                      className="px-3 py-1.5 font-medium text-white bg-[#0F4C3A] rounded-lg"
+                    >
+                      Verify &amp; Enroll
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Workflow Automation Dry-Run Policy Gate */}

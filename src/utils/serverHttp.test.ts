@@ -2446,3 +2446,30 @@ test('HTTP cross-instance PostgresRateLimitStore enforces shared limits, trust p
     await new Promise<void>((r) => srvOutage.close(() => r()));
   }
 });
+
+test('HTTP production CSP includes reCAPTCHA origins only when App Check is enabled', async () => {
+  const defaultProdApp = createApp({ store: new TenantDataStore(), isProduction: true, appCheckEnabled: false });
+  const srv1 = await new Promise<ReturnType<typeof defaultProdApp.listen>>((r) => {
+    const s = defaultProdApp.listen(0, '127.0.0.1', () => r(s));
+  });
+  try {
+    const res1 = await fetch(`http://127.0.0.1:${(srv1.address() as AddressInfo).port}/api/health`);
+    const csp1 = res1.headers.get('content-security-policy') || '';
+    assert.ok(!csp1.includes('www.google.com/recaptcha/'));
+  } finally {
+    await new Promise<void>((r) => srv1.close(() => r()));
+  }
+
+  const appCheckProdApp = createApp({ store: new TenantDataStore(), isProduction: true, appCheckEnabled: true });
+  const srv2 = await new Promise<ReturnType<typeof appCheckProdApp.listen>>((r) => {
+    const s = appCheckProdApp.listen(0, '127.0.0.1', () => r(s));
+  });
+  try {
+    const res2 = await fetch(`http://127.0.0.1:${(srv2.address() as AddressInfo).port}/api/health`);
+    const csp2 = res2.headers.get('content-security-policy') || '';
+    assert.match(csp2, /script-src[^;]*https:\/\/www\.google\.com\/recaptcha\//);
+    assert.match(csp2, /frame-src[^;]*https:\/\/www\.google\.com\/recaptcha\//);
+  } finally {
+    await new Promise<void>((r) => srv2.close(() => r()));
+  }
+});

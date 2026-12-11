@@ -18,7 +18,7 @@ import {
   Lock,
   Users,
 } from 'lucide-react';
-import { auth, cloudConfigured, legacyFirestoreFallbackEnabled, logOut, signInWithGoogle } from './lib/firebase';
+import { auth, cloudConfigured, legacyFirestoreFallbackEnabled, logOut } from './lib/firebase';
 import type { Change, PaymentReceipt, WorkspaceSnapshot } from './lib/firestoreStore';
 import {
   computeConcessionPatch,
@@ -84,6 +84,9 @@ const GovernanceView = lazy(() =>
 const ParentPortalView = lazy(() =>
   import('./components/ParentPortalView').then((m) => ({ default: m.ParentPortalView })),
 );
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal })),
+);
 
 type ActiveTab = 'overview' | 'admissions' | 'fees' | 'tasks' | 'playbooks' | 'audit' | 'governance' | 'parent';
 
@@ -123,6 +126,7 @@ function EduYieldWorkspace() {
   const [showAddInstituteModal, setShowAddInstituteModal] = useState(false);
   const [clock, setClock] = useState(Date.now());
   const [syncingCloud, setSyncingCloud] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [cloudNeedsSeed, setCloudNeedsSeed] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [serverApiReachable, setServerApiReachable] = useState(false);
@@ -545,11 +549,7 @@ function EduYieldWorkspace() {
 
   async function handleSignIn() {
     setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in was cancelled or blocked.');
-    }
+    setAuthModalOpen(true);
   }
 
   const id = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
@@ -1451,9 +1451,16 @@ function EduYieldWorkspace() {
   if (!activeInstitute) return null;
   if (!user && showLanding) {
     return (
-      <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-[#F7F8F2] text-sm text-slate-600">Loading EduYield…</div>}>
-        <LandingPage onDemo={openDemo} onSignIn={handleSignIn} canSignIn={cloudConfigured} error={authError} />
-      </Suspense>
+      <>
+        <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-[#F7F8F2] text-sm text-slate-600">Loading EduYield…</div>}>
+          <LandingPage onDemo={openDemo} onSignIn={handleSignIn} canSignIn={cloudConfigured} error={authError} />
+        </Suspense>
+        {authModalOpen && (
+          <Suspense fallback={null}>
+            <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+          </Suspense>
+        )}
+      </>
     );
   }
 
@@ -2025,6 +2032,11 @@ function EduYieldWorkspace() {
       )}
 
       {/* Unified Student / Lead Timeline Drawer */}
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+        </Suspense>
+      )}
       {(selectedLead || selectedFeeAccount) && (
         <Suspense fallback={null}>
           <TimelineDrawer
