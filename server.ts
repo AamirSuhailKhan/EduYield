@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { createApp, logSafeError } from './src/server/app.ts';
 import { resolveProductionPersistenceConfig, validateServerEnvConfig } from './src/utils/serverSecurity.ts';
 import { TenantDataStore } from './src/utils/tenantEngine.ts';
+import { PostgresRateLimitStore, type RateLimitStore } from './src/utils/rateLimiter.ts';
 import {
   createPostgresSnapshotAdapter,
   JsonFileTenantPersistence,
@@ -66,7 +67,8 @@ async function startServer() {
   }
 
   const store = new TenantDataStore(persistence);
-  const app = createApp({ store });
+  const rateLimitStore: RateLimitStore | undefined = pgPool ? new PostgresRateLimitStore(pgPool) : undefined;
+  const app = createApp({ store, rateLimitStore });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

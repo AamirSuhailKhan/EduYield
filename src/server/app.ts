@@ -14,6 +14,11 @@ import {
   type PlatformOrTenantRole,
 } from '../utils/rbac.ts';
 import { TenantDataStore, type InstituteLifecycleStatus } from '../utils/tenantEngine.ts';
+import {
+  InMemoryRateLimitStore,
+  parseTrustProxySetting,
+  type RateLimitStore,
+} from '../utils/rateLimiter.ts';
 import type {
   FeeAccountRecord,
   Institute,
@@ -40,35 +45,13 @@ export interface AppOptions {
   superAdminUserIds?: string[];
   isProduction?: boolean;
   firebaseAuthDomain?: string;
+  rateLimitStore?: RateLimitStore;
+  trustProxy?: boolean | number | string;
 }
 
 export function logSafeError(context: string, detail?: unknown) {
   const msg = detail instanceof Error ? detail.message : String(detail || '');
   console.error(JSON.stringify({ level: 'error', context, message: redactLogText(msg) }));
-}
-
-function createRateLimiter(opts: { windowMs: number; maxRequests: number; maxBuckets?: number }) {
-  const buckets = new Map<string, { count: number; until: number }>();
-  const maxBuckets = opts.maxBuckets ?? 5000;
-  return {
-    consume(key: string): { allowed: boolean; retryAfterSec: number } {
-      const now = Date.now();
-      for (const [k, v] of buckets) {
-        if (v.until <= now) buckets.delete(k);
-      }
-      if (buckets.size >= maxBuckets && !buckets.has(key)) {
-        return { allowed: false, retryAfterSec: Math.ceil(opts.windowMs / 1000) };
-      }
-      const existing = buckets.get(key);
-      const bucket = !existing || existing.until <= now ? { count: 0, until: now + opts.windowMs } : existing;
-      if (bucket.count >= opts.maxRequests) {
-        return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((bucket.until - now) / 1000)) };
-      }
-      bucket.count += 1;
-      buckets.set(key, bucket);
-      return { allowed: true, retryAfterSec: 0 };
-    },
-  };
 }
 
 function paginateQuery<T>(
@@ -177,6 +160,35 @@ export function createApp(options: AppOptions = {}) {
   const isProd = options.isProduction ?? process.env.NODE_ENV === 'production';
 
   const app = express();
+  const trustProxy = options.trustProxy ?? parseTrustProxySetting(process.env.TRUST_PROXY);
+  if (trustProxy !== false) {
+    app.set('trust proxy', trustProxy);
+  }
+  const limiterStore: RateLimitStore = options.rateLimitStore ?? new InMemoryRateLimitStore();
+
+  async function enforceRateLimit(
+    res: express.Response,
+    opts: { scope: string; key: string; windowMs: number; max: number; failClosed: boolean; message: string },
+  ): Promise<boolean> {
+    try {
+      const hit = await limiterStore.hit(`${opts.scope}:${opts.key}`, opts.windowMs, opts.max);
+      res.setHeader('X-RateLimit-Remaining', String(hit.remaining));
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(hit.resetAt / 1000)));
+      if (!hit.allowed) {
+        res.setHeader('Retry-After', String(hit.retryAfterSec));
+        res.status(429).json({ error: opts.message });
+        return false;
+      }
+      return true;
+    } catch (err) {
+      logSafeError(`rate_limit_${opts.scope}`, err);
+      if (opts.failClosed) {
+        res.status(503).json({ error: 'Rate-limit protection temporarily unavailable. Please retry shortly.' });
+        return false;
+      }
+      return true;
+    }
+  }
   app.use(
     express.json({
       limit: '1mb',
@@ -365,39 +377,39 @@ export function createApp(options: AppOptions = {}) {
     }
   });
 
-  // --- Public Marketing Lead Intake (Anti-Spam Protected, No Student PII) ---
-  const publicDemoLimiter = createRateLimiter({ windowMs: 600000, maxRequests: 5 });
-  const inviteAcceptLimiter = createRateLimiter({ windowMs: 900000, maxRequests: 10 });
-  const tenantWriteLimiter = createRateLimiter({ windowMs: 60000, maxRequests: 120 });
-  const aiLimiter = createRateLimiter({ windowMs: 60000, maxRequests: 10 });
-
-  app.use('/api/tenants', (req, res, next) => {
+  // --- Shared Rate-Limited Endpoints (InMemory dev / Postgres rate_limit_counters prod) ---
+  app.use('/api/tenants', async (req, res, next) => {
     if (req.method === 'GET') {
       next();
       return;
     }
-    const key = req.ip || 'unknown';
-    const check = tenantWriteLimiter.consume(key);
-    if (!check.allowed) {
-      res.setHeader('Retry-After', String(check.retryAfterSec));
-      res.status(429).json({ error: 'Too many write requests. Slow down and retry shortly.' });
-      return;
-    }
+    const ok = await enforceRateLimit(res, {
+      scope: 'tenant_write',
+      key: req.ip || 'unknown',
+      windowMs: 60000,
+      max: 120,
+      failClosed: false,
+      message: 'Too many write requests. Slow down and retry shortly.',
+    });
+    if (!ok) return;
     next();
   });
 
-  app.post('/api/public/demo-request', (req, res) => {
+  app.post('/api/public/demo-request', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (cleanString(req.body?.websiteUrl, 80)) {
       res.status(400).json({ error: 'Invalid demo booking request.' });
       return;
     }
-    const limitCheck = publicDemoLimiter.consume(req.ip || 'unknown');
-    if (!limitCheck.allowed) {
-      res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
-      res.status(429).json({ error: 'Too many demo requests from this network. Please retry shortly.' });
-      return;
-    }
+    const ok = await enforceRateLimit(res, {
+      scope: 'public_demo',
+      key: req.ip || 'unknown',
+      windowMs: 600000,
+      max: 5,
+      failClosed: true,
+      message: 'Too many demo requests from this network. Please retry shortly.',
+    });
+    if (!ok) return;
 
     try {
       const created = store.submitPublicDemoRequest({
@@ -540,12 +552,15 @@ export function createApp(options: AppOptions = {}) {
 
   app.post('/api/invites/accept', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const limitCheck = inviteAcceptLimiter.consume(req.ip || 'unknown');
-    if (!limitCheck.allowed) {
-      res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
-      res.status(429).json({ error: 'Too many invitation verification attempts. Retry later.' });
-      return;
-    }
+    const ok = await enforceRateLimit(res, {
+      scope: 'invite_accept',
+      key: req.ip || 'unknown',
+      windowMs: 900000,
+      max: 10,
+      failClosed: true,
+      message: 'Too many invitation verification attempts. Retry later.',
+    });
+    if (!ok) return;
     const actor = await authenticateRequest(req, res);
     if (!actor) return;
     try {
@@ -1676,12 +1691,15 @@ export function createApp(options: AppOptions = {}) {
     const actor = await authenticateRequest(req, res);
     if (!actor) return;
 
-    const limitCheck = aiLimiter.consume(actor.userId);
-    if (!limitCheck.allowed) {
-      res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
-      res.status(429).json({ error: 'AI rate limit reached.' });
-      return;
-    }
+    const ok = await enforceRateLimit(res, {
+      scope: 'ai_copilot',
+      key: actor.userId,
+      windowMs: 60000,
+      max: 10,
+      failClosed: true,
+      message: 'AI rate limit reached.',
+    });
+    if (!ok) return;
     if (req.body?.deidentified !== true) {
       res.status(400).json({ error: 'Confirm that input is de-identified.' });
       return;

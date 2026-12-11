@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net';
 import { createApp } from '../server/app.ts';
 import type { AccessContext } from './rbac.ts';
 import { TenantDataStore } from './tenantEngine.ts';
+import { PostgresRateLimitStore, parseTrustProxySetting, type RateLimitStore } from './rateLimiter.ts';
+import type { SqlQueryExecutor } from './tenantPersistence.ts';
 
 const TOKENS: Record<string, AccessContext> = {
   'tok-owner-a': { userId: 'uid-owner-a', email: 'owner-a@inst.test', emailVerified: true },
@@ -2277,4 +2279,170 @@ test('HTTP manual lead dedupe returns 409 DUPLICATE_LEAD across formats, isolate
     const audits = store.listAuditLogs(instA.id);
     assert.ok(audits.some((a) => a.action === 'lead.duplicate_override'));
   });
+});
+
+test('HTTP cross-instance PostgresRateLimitStore enforces shared limits, trust proxy IP separation, and fail-closed outages', async () => {
+  assert.equal(parseTrustProxySetting(undefined), false);
+  assert.equal(parseTrustProxySetting('0'), false);
+  assert.equal(parseTrustProxySetting('1'), 1);
+  assert.equal(parseTrustProxySetting('true'), true);
+  assert.equal(parseTrustProxySetting('loopback'), 'loopback');
+
+  let currentNowMs = 1_700_000_000_000;
+  const counters = new Map<string, { window_start_ms: number; hit_count: number; expires_at_ms: number }>();
+  const sharedPgExecutor: SqlQueryExecutor = {
+    async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []) {
+      assert.match(sql, /INSERT INTO rate_limit_counters/i);
+      assert.match(sql, /ON CONFLICT \(bucket_key\) DO UPDATE/i);
+      const [bucketKey, nowMs, windowMs] = params as [string, number, number];
+      const existing = counters.get(bucketKey);
+      let next: { window_start_ms: number; hit_count: number; expires_at_ms: number };
+      if (!existing || existing.window_start_ms + windowMs <= nowMs) {
+        next = { window_start_ms: nowMs, hit_count: 1, expires_at_ms: nowMs + windowMs };
+      } else {
+        next = {
+          window_start_ms: existing.window_start_ms,
+          hit_count: existing.hit_count + 1,
+          expires_at_ms: existing.expires_at_ms,
+        };
+      }
+      counters.set(bucketKey, next);
+      return {
+        rows: [{ window_start_ms: next.window_start_ms, hit_count: next.hit_count }] as T[],
+      };
+    },
+  };
+
+  const sharedRateStore = new PostgresRateLimitStore(sharedPgExecutor, { nowFn: () => currentNowMs });
+  const verifyToken = async (tok: string) => {
+    const actor = TOKENS[tok];
+    if (!actor) throw Object.assign(new Error('Invalid token'), { statusCode: 401 });
+    return actor;
+  };
+
+  const appA = createApp({ store: new TenantDataStore(), verifyToken, rateLimitStore: sharedRateStore, trustProxy: 1 });
+  const appB = createApp({ store: new TenantDataStore(), verifyToken, rateLimitStore: sharedRateStore, trustProxy: 1 });
+  const srvA = await new Promise<ReturnType<typeof appA.listen>>((r) => {
+    const s = appA.listen(0, '127.0.0.1', () => r(s));
+  });
+  const srvB = await new Promise<ReturnType<typeof appB.listen>>((r) => {
+    const s = appB.listen(0, '127.0.0.1', () => r(s));
+  });
+  const urlA = `http://127.0.0.1:${(srvA.address() as AddressInfo).port}`;
+  const urlB = `http://127.0.0.1:${(srvB.address() as AddressInfo).port}`;
+
+  try {
+    // 9 hits on Instance A + 1 hit on Instance B share limit=10 on /api/invites/accept
+    for (let i = 0; i < 9; i += 1) {
+      const res = await fetch(`${urlA}/api/invites/accept`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.55' },
+        body: JSON.stringify({ token: 'bad' }),
+      });
+      assert.equal(res.status, 401);
+      assert.equal(res.headers.get('x-ratelimit-remaining'), String(10 - (i + 1)));
+    }
+
+    const tenthOnB = await fetch(`${urlB}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.55' },
+      body: JSON.stringify({ token: 'bad' }),
+    });
+    assert.equal(tenthOnB.status, 401);
+    assert.equal(tenthOnB.headers.get('x-ratelimit-remaining'), '0');
+
+    // 11th hit blocked with 429 regardless of instance A or B
+    const eleventhOnA = await fetch(`${urlA}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.55' },
+      body: JSON.stringify({ token: 'bad' }),
+    });
+    assert.equal(eleventhOnA.status, 429);
+    assert.ok(Number(eleventhOnA.headers.get('retry-after')) >= 1);
+
+    const twelfthOnB = await fetch(`${urlB}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.55' },
+      body: JSON.stringify({ token: 'bad' }),
+    });
+    assert.equal(twelfthOnB.status, 429);
+
+    // Separate forwarded client IP under trustProxy=1 gets its own counter
+    const distinctIp = await fetch(`${urlB}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.88' },
+      body: JSON.stringify({ token: 'bad' }),
+    });
+    assert.equal(distinctIp.status, 401);
+    assert.equal(distinctIp.headers.get('x-ratelimit-remaining'), '9');
+
+    // Window expiry resets counter cleanly in Postgres SQL logic
+    currentNowMs += 900_001;
+    const afterWindowReset = await fetch(`${urlA}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.55' },
+      body: JSON.stringify({ token: 'bad' }),
+    });
+    assert.equal(afterWindowReset.status, 401);
+    assert.equal(afterWindowReset.headers.get('x-ratelimit-remaining'), '9');
+  } finally {
+    await new Promise<void>((r) => srvA.close(() => r()));
+    await new Promise<void>((r) => srvB.close(() => r()));
+  }
+
+  // Outage behavior: auth-adjacent routes fail closed (503); general tenant write fails open
+  const brokenStore: RateLimitStore = {
+    async hit() {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:5432');
+    },
+  };
+  const outageStore = new TenantDataStore();
+  const { institute } = outageStore.createInstitute({
+    ownerUserId: 'uid-owner-a',
+    ownerEmail: 'owner-a@inst.test',
+    ownerName: 'Owner A',
+    name: 'Outage Resilience Academy',
+    city: 'Pune',
+    segment: 'Coaching',
+  });
+  const appOutage = createApp({ store: outageStore, verifyToken, rateLimitStore: brokenStore });
+  const srvOutage = await new Promise<ReturnType<typeof appOutage.listen>>((r) => {
+    const s = appOutage.listen(0, '127.0.0.1', () => r(s));
+  });
+  const outageUrl = `http://127.0.0.1:${(srvOutage.address() as AddressInfo).port}`;
+  try {
+    const demoFailClosed = await fetch(`${outageUrl}/api/public/demo-request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contactName: 'Ramesh',
+        institutionName: 'Pune Academy',
+        city: 'Pune',
+        contactChannel: '9876543210',
+      }),
+    });
+    assert.equal(demoFailClosed.status, 503);
+
+    const inviteFailClosed = await fetch(`${outageUrl}/api/invites/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'abc' }),
+    });
+    assert.equal(inviteFailClosed.status, 503);
+
+    const tenantFailOpen = await fetch(`${outageUrl}/api/tenants/${institute.id}/leads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+      body: JSON.stringify({
+        studentName: 'Outage Allowed Lead',
+        guardianName: 'Parent',
+        phone: '9898989898',
+        courseInterest: 'JEE',
+        feeValue: 50000,
+      }),
+    });
+    assert.equal(tenantFailOpen.status, 201);
+  } finally {
+    await new Promise<void>((r) => srvOutage.close(() => r()));
+  }
 });

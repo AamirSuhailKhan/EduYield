@@ -14,6 +14,10 @@
   - Validates JWT format, verifies token via Google Identity Toolkit `accounts:lookup` + claims (`aud`, `iss`, `sub`, `exp`, `emailVerified`, `!disabled`), rate-limits per `localId` (`10/min`), requires `deidentified: true`, and screens payloads via `screenTextForPii` to reject phones, emails, and 12-digit numeric identifiers.
 - **Webhook Signature Verification (`src/utils/serverSecurity.ts`)**: `verifyHmacSha256Signature` uses `crypto.timingSafeEqual` on raw request body bytes (`ENABLE_PAYMENT_WEBHOOKS=false` by default).
 - **Spreadsheet Formula Injection Protection (`src/utils/revenueLogic.ts`)**: `escapeCsvCell` prefixes dangerous leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`) before quoting CSV exports.
+- **Rate Limiting & Reverse Proxy Client IP (`src/utils/rateLimiter.ts`, `src/server/app.ts`):**
+  - `RateLimitStore` abstracts `InMemoryRateLimitStore` (local dev) and `PostgresRateLimitStore` (atomic `INSERT ... ON CONFLICT DO UPDATE` against `rate_limit_counters` in `002_remediation_tables.sql`).
+  - `TRUST_PROXY` controls Express `trust proxy` so load-balanced environments read the originating client IP rather than collapsing all callers behind the proxy IP.
+  - Auth-adjacent and AI routes (`/api/public/demo-request`, `/api/invites/accept`, `/api/ai/*`) **fail closed** with HTTP `503` if the rate-limit store is unreachable, whereas authenticated `/api/tenants/*` writes fail open with sanitized error logging.
 - **PII-Redacted Logging**: `redactLogText` strips Bearer tokens, email addresses, and phone numbers from Express error logs.
 - **Dependency Vulnerability Scan**: `npm audit` reported `0` vulnerabilities.
 
