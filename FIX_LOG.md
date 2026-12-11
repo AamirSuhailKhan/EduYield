@@ -35,7 +35,7 @@
 | Types & Rules Lint | `npm run lint` | **PASS** (`0` errors) | Full `tsc --noEmit` + `eslint firestore.rules` |
 | Unit & HTTP Integration | `npm test` | **PASS (`60/60`)** | Covers B1–B9 logic/HTTP + Phase 3 fail-closed stub contracts *(Postgres CAS & shared rate limiter tested with SQL transaction simulator, not live Postgres daemon)* |
 | Production Bundle & Budget | `npm run build` | **PASS** (`0` warnings) | `scripts/check-bundle-size.mjs` verified all chunks `< 490 kB` (`top chunk 427.68 kB`) & zero client Firestore tenant reads in default `dist/` |
-| Server Syntax, Backup & Smoke | `npm run verify:prod` | **PASS** (`49` TS/TSX files) | Secret scan, `001` & `002` SQL invariant checks, SHA-256 backup restore drill, live production server smoke (`ALLOW_FILE_PERSISTENCE=true`) |
+| Server Syntax, Backup & Smoke | `npm run verify:prod` | **PASS** (`50` TS/TSX files) | Secret scan, `001` & `002` SQL invariant checks, SHA-256 backup restore drill, live production server smoke (`ALLOW_FILE_PERSISTENCE=true`) |
 | Headless Chrome Browser E2E | `npm run test:browser` | **PASS** (`24/24` viewport checks) | `chrome.exe` verified Landing demo submit, `1440px`/`390px`/`320px` zero overflow, `0` console/page errors *(no live Firebase OAuth/TOTP/OTP run without staging project keys)* |
 | Clean Frozen Install & Audit | `npm ci --legacy-peer-deps && npm audit --omit=dev` | **PASS** (`0` vulnerabilities) | Verified clean `node_modules` rebuild from `package-lock.json` (`--legacy-peer-deps` documented in ADR `0003`) |
 | Real Postgres Concurrency & Cross-Instance Limit | Docker / `psql` + `pg` | **NOT EXECUTED** | Docker daemon not running (`exit 1`); `psql` absent; `pg` install awaits Rule 7 owner approval (`A4` skipped) |
