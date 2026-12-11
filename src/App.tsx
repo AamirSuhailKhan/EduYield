@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   LayoutDashboard,
@@ -11,14 +11,31 @@ import {
   X,
   LogIn,
   LogOut,
-  Database,
   ArrowUpRight,
   ChevronRight,
   ShieldCheck,
+  Plus,
+  Lock,
+  Users,
 } from 'lucide-react';
 import { auth, cloudConfigured, logOut, signInWithGoogle } from './lib/firebase';
-import { commitChanges, fetchWorkspaceData, recordManualPayment, syncUserProfile, type Change } from './lib/firestoreStore';
-import { computePaymentPatch, feeReviewTask, firstCallTask, indiaDate, overdueDays, validateFee } from './utils/pilotSafety';
+import {
+  commitChanges,
+  fetchWorkspaceData,
+  recordManualPayment,
+  syncUserProfile,
+  type Change,
+  type PaymentReceipt,
+} from './lib/firestoreStore';
+import {
+  computeConcessionPatch,
+  computePaymentPatch,
+  feeReviewTask,
+  firstCallTask,
+  indiaDate,
+  overdueDays,
+  validateFee,
+} from './utils/pilotSafety';
 import {
   SEED_FEE_ACCOUNTS,
   SEED_INSTITUTES,
@@ -35,22 +52,46 @@ import {
   type LeadStage,
   type OperatorTask,
   type PaymentMode,
+  type ReconciliationStatus,
   type TaskStatus,
   type TimelineInteraction,
   type UserRole,
 } from './utils/revenueLogic';
 import { useDialogFocus } from './lib/useDialogFocus';
-import { LandingPage, Brand } from './components/LandingPage';
+import { tenantApi, type ServerBranchEntry, type ServerWorkspaceResponse } from './lib/tenantApiClient';
+import { hasRolePermission, type PlatformOrTenantRole, type TenantMembership } from './utils/rbac';
+import type { InstituteLifecycleStatus, ParentSupportRequest } from './utils/tenantEngine';
+import { Brand } from './components/Brand';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { OverviewView } from './components/OverviewView';
-import { AdmissionsDeskView } from './components/AdmissionsDeskView';
-import { FeeDeskView } from './components/FeeDeskView';
-import { TaskQueueView } from './components/TaskQueueView';
-import { PlaybooksAiView } from './components/PlaybooksAiView';
-import { AuditImportView } from './components/AuditImportView';
-import { TimelineDrawer } from './components/TimelineDrawer';
+import type { FeeLeadPrefill } from './components/FeeDeskView';
 
-type ActiveTab = 'overview' | 'admissions' | 'fees' | 'tasks' | 'playbooks' | 'audit';
+const LandingPage = lazy(() =>
+  import('./components/LandingPage').then((m) => ({ default: m.LandingPage })),
+);
+const TimelineDrawer = lazy(() =>
+  import('./components/TimelineDrawer').then((m) => ({ default: m.TimelineDrawer })),
+);
+
+const OverviewView = lazy(() => import('./components/OverviewView').then((m) => ({ default: m.OverviewView })));
+const AdmissionsDeskView = lazy(() =>
+  import('./components/AdmissionsDeskView').then((m) => ({ default: m.AdmissionsDeskView })),
+);
+const FeeDeskView = lazy(() => import('./components/FeeDeskView').then((m) => ({ default: m.FeeDeskView })));
+const TaskQueueView = lazy(() => import('./components/TaskQueueView').then((m) => ({ default: m.TaskQueueView })));
+const PlaybooksAiView = lazy(() =>
+  import('./components/PlaybooksAiView').then((m) => ({ default: m.PlaybooksAiView })),
+);
+const AuditImportView = lazy(() =>
+  import('./components/AuditImportView').then((m) => ({ default: m.AuditImportView })),
+);
+const GovernanceView = lazy(() =>
+  import('./components/GovernanceView').then((m) => ({ default: m.GovernanceView })),
+);
+const ParentPortalView = lazy(() =>
+  import('./components/ParentPortalView').then((m) => ({ default: m.ParentPortalView })),
+);
+
+type ActiveTab = 'overview' | 'admissions' | 'fees' | 'tasks' | 'playbooks' | 'audit' | 'governance' | 'parent';
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -59,35 +100,76 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType
   { id: 'tasks', label: 'Task Queue', icon: PhoneCall },
   { id: 'playbooks', label: 'Playbooks & AI', icon: BookOpen },
   { id: 'audit', label: 'Import & Audit', icon: FileSpreadsheet },
+  { id: 'parent', label: 'Parent Portal', icon: Users },
+  { id: 'governance', label: 'Governance & RBAC', icon: Lock },
 ];
 
 const ROLES: UserRole[] = ['Owner', 'Principal', 'Counsellor', 'Caller', 'Accountant'];
+
+function mapMembershipToViewRole(role: PlatformOrTenantRole): UserRole {
+  if (role === 'Principal' || role === 'Branch Manager') return 'Principal';
+  if (role === 'Admission Counsellor' || role === 'Institution Staff') return 'Counsellor';
+  if (role === 'EduYield Revenue Desk Executive' || role === 'EduYield Operations Manager') return 'Caller';
+  if (role === 'Accountant' || role === 'Finance Manager' || role === 'Read-only Auditor') return 'Accountant';
+  return 'Owner';
+}
 
 function EduYieldWorkspace() {
   useDialogFocus();
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!cloudConfigured);
   const [saving, setSaving] = useState(false);
-  const [notice,setNotice]=useState<string|null>(null);
-  const [showLanding,setShowLanding]=useState(window.location.pathname !== '/workspace');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showLanding, setShowLanding] = useState(window.location.pathname !== '/workspace');
   const busy = useRef(false);
   const generation = useRef(0);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceCity, setWorkspaceCity] = useState('');
   const [workspaceSegment, setWorkspaceSegment] = useState<Institute['segment']>('Coaching');
+  const [showAddInstituteModal, setShowAddInstituteModal] = useState(false);
   const [clock, setClock] = useState(Date.now());
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [cloudNeedsSeed, setCloudNeedsSeed] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [serverApiReachable, setServerApiReachable] = useState(false);
+  const [serverRbacMode, setServerRbacMode] = useState(false);
+  const [activeMembership, setActiveMembership] = useState<TenantMembership | null>(null);
+  const [inviteTokenInput, setInviteTokenInput] = useState('');
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [acceptingInvite, setAcceptingInvite] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
-  const openLanding = () => { window.history.pushState({}, '', '/welcome'); setShowLanding(true); window.scrollTo(0,0); };
-  const openDemo = (desk?: 'admissions'|'fees') => { window.history.pushState({}, '', '/workspace'); setActiveTab(desk || 'overview'); setShowLanding(false); window.scrollTo(0,0); };
-  useEffect(() => { const handlePop = () => { setShowLanding(window.location.pathname !== '/workspace'); }; window.addEventListener('popstate',handlePop); return () => window.removeEventListener('popstate',handlePop); }, []);
-  useEffect(() => { window.scrollTo(0,0); }, [activeTab]);
+  const openLanding = () => {
+    window.history.pushState({}, '', '/welcome');
+    setShowLanding(true);
+    window.scrollTo(0, 0);
+  };
+  const openDemo = (desk?: 'admissions' | 'fees') => {
+    window.history.pushState({}, '', '/workspace');
+    setActiveTab(desk || 'overview');
+    setShowLanding(false);
+    window.scrollTo(0, 0);
+  };
+  useEffect(() => {
+    const handlePop = () => {
+      setShowLanding(window.location.pathname !== '/workspace');
+    };
+    window.addEventListener('popstate', handlePop);
+    return () => window.removeEventListener('popstate', handlePop);
+  }, []);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  useEffect(() => { if (!mobileNavOpen) return; const close = (e: KeyboardEvent) => { if(e.key==='Escape') setMobileNavOpen(false); }; window.addEventListener('keydown',close); return () => window.removeEventListener('keydown',close); }, [mobileNavOpen]);
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [mobileNavOpen]);
   const [role, setRole] = useState<UserRole>('Owner');
 
   // Workspace Data (starts with deterministic Indian coaching/school pilot dataset)
@@ -97,40 +179,225 @@ function EduYieldWorkspace() {
   const [feeAccounts, setFeeAccounts] = useState<FeeAccountRecord[]>(SEED_FEE_ACCOUNTS);
   const [tasks, setTasks] = useState<OperatorTask[]>(SEED_TASKS);
   const [interactions, setInteractions] = useState<TimelineInteraction[]>(SEED_INTERACTIONS);
+  const [payments, setPayments] = useState<PaymentReceipt[]>([]);
+  const [parentRequests, setParentRequests] = useState<ParentSupportRequest[]>([]);
+  const [workspaceBranches, setWorkspaceBranches] = useState<ServerBranchEntry[]>([]);
+  const [workspaceSessions, setWorkspaceSessions] = useState<ServerWorkspaceResponse['sessions']>([]);
+  const [accountStatus, setAccountStatus] = useState<InstituteLifecycleStatus>('active');
+  const [feeLeadPrefill, setFeeLeadPrefill] = useState<FeeLeadPrefill | null>(null);
 
   // Unified Timeline Drawer State
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [selectedFeeId, setSelectedFeeId] = useState<string | null>(null);
 
-  useEffect(() => { const timer = window.setInterval(() => setClock(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   function resetDemo() {
-    setInstitutes(SEED_INSTITUTES); setSelectedInstituteId(SEED_INSTITUTES[0].id);
-    setLeads(SEED_LEADS); setFeeAccounts(SEED_FEE_ACCOUNTS); setTasks(SEED_TASKS); setInteractions(SEED_INTERACTIONS);
+    setInstitutes(SEED_INSTITUTES);
+    setSelectedInstituteId(SEED_INSTITUTES[0].id);
+    setLeads(SEED_LEADS);
+    setFeeAccounts(SEED_FEE_ACCOUNTS);
+    setTasks(SEED_TASKS);
+    setInteractions(SEED_INTERACTIONS);
+    setPayments([]);
+    setParentRequests([]);
+    setWorkspaceBranches([]);
+    setWorkspaceSessions([]);
+    setAccountStatus('active');
   }
+
   function applySnapshot(snap: Awaited<ReturnType<typeof fetchWorkspaceData>>) {
-    setInstitutes(snap.institutes); setSelectedInstituteId(old => snap.institutes.some(i => i.id === old) ? old : snap.institutes[0]?.id || '');
-    setLeads(snap.leads); setFeeAccounts(snap.feeAccounts); setTasks(snap.tasks); setInteractions(snap.interactions);
+    setInstitutes(snap.institutes);
+    setSelectedInstituteId((old) =>
+      snap.institutes.some((i) => i.id === old) ? old : snap.institutes[0]?.id || '',
+    );
+    setLeads(snap.leads);
+    setFeeAccounts(snap.feeAccounts);
+    setTasks(snap.tasks);
+    setInteractions(snap.interactions);
+    setPayments(snap.payments);
     setCloudNeedsSeed(snap.institutes.length === 0);
   }
+
+  function applyServerWorkspace(ws: ServerWorkspaceResponse, allInstitutes?: Institute[]) {
+    if (allInstitutes) {
+      setInstitutes(allInstitutes);
+    } else {
+      setInstitutes((prev) =>
+        prev.some((i) => i.id === ws.institute.id)
+          ? prev.map((i) => (i.id === ws.institute.id ? ws.institute : i))
+          : [...prev, ws.institute],
+      );
+    }
+    setSelectedInstituteId(ws.institute.id);
+    setActiveMembership(ws.membership);
+    setRole(mapMembershipToViewRole(ws.membership.role));
+    setLeads(ws.leads);
+    setFeeAccounts(ws.feeAccounts);
+    setTasks(ws.tasks);
+    setInteractions(ws.interactions);
+    setPayments(
+      ws.payments.map((r) => ({
+        id: r.id,
+        instituteId: r.instituteId,
+        accountId: r.accountId,
+        amount: r.amount,
+        mode: r.mode,
+        reference: r.reference,
+        source: r.source === 'gateway_webhook' ? 'gateway' : 'manual',
+        createdAt: r.createdAt,
+      })),
+    );
+    setParentRequests(ws.parentRequests ?? []);
+    setWorkspaceBranches(ws.branches ?? []);
+    setWorkspaceSessions(ws.sessions ?? []);
+    setAccountStatus(ws.accountStatus ?? 'active');
+    setCloudNeedsSeed(false);
+  }
+
+  async function refreshServerWorkspace(targetInstituteId?: string) {
+    const listRes = await tenantApi.listTenants();
+    setServerApiReachable(true);
+    const baseInstitutes: Institute[] = listRes.institutes.map((t) => ({
+      id: t.institute.id,
+      name: t.institute.name,
+      city: t.institute.city,
+      segment: (['Coaching', 'School', 'Preschool', 'Skill Institute'].includes(t.institute.segment)
+        ? t.institute.segment
+        : 'Coaching') as Institute['segment'],
+      deskMode: 'both',
+      monthlyAdSpend: 0,
+      avgAdmissionValue: 0,
+      activeStudents: 0,
+      retainerFee: 0,
+      performanceRate: 0,
+    }));
+    if (baseInstitutes.length === 0) {
+      setServerRbacMode(false);
+      setActiveMembership(null);
+      setInstitutes([]);
+      setSelectedInstituteId('');
+      setCloudNeedsSeed(true);
+      return;
+    }
+    const chosenId =
+      targetInstituteId && baseInstitutes.some((i) => i.id === targetInstituteId)
+        ? targetInstituteId
+        : baseInstitutes[0].id;
+    const ws = await tenantApi.getWorkspace(chosenId);
+    const mergedInstitutes = baseInstitutes.map((i) => (i.id === ws.institute.id ? ws.institute : i));
+    setServerRbacMode(true);
+    applyServerWorkspace(ws, mergedInstitutes);
+  }
+
   useEffect(() => {
     if (!cloudConfigured) return;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       const version = ++generation.current;
-      setUser(nextUser); setAuthReady(true); setAuthError(null); setNotice(null); setRole('Owner'); setSelectedLeadId(null); setSelectedFeeId(null); setCloudNeedsSeed(false);
-      setInstitutes([]); setSelectedInstituteId(''); setLeads([]); setFeeAccounts([]); setTasks([]); setInteractions([]);
-      if (!nextUser) { resetDemo(); setSyncingCloud(false); return; }
+      setUser(nextUser);
+      setAuthReady(true);
+      setAuthError(null);
+      setInviteError(null);
+      setNotice(null);
+      setRole('Owner');
+      setSelectedLeadId(null);
+      setSelectedFeeId(null);
+      setCloudNeedsSeed(false);
+      setServerApiReachable(false);
+      setServerRbacMode(false);
+      setActiveMembership(null);
+      setInstitutes([]);
+      setSelectedInstituteId('');
+      setLeads([]);
+      setFeeAccounts([]);
+      setTasks([]);
+      setInteractions([]);
+      setPayments([]);
+      setParentRequests([]);
+      if (!nextUser) {
+        resetDemo();
+        setSyncingCloud(false);
+        return;
+      }
       setSyncingCloud(true);
       try {
         if (!nextUser.emailVerified) throw new Error('Verified account required.');
-        await syncUserProfile({uid: nextUser.uid, email: nextUser.email || '', displayName: nextUser.displayName || 'Owner', role: 'Owner'});
-        const snap = await fetchWorkspaceData(nextUser.uid);
-        if (version === generation.current) applySnapshot(snap);
-      } catch (err) { if (version === generation.current) setAuthError(err instanceof Error ? err.message : 'Unable to sync workspace.'); }
-      finally { if (version === generation.current) setSyncingCloud(false); }
+        let apiReachable = false;
+        let hasServerTenants = false;
+        try {
+          const tenantRes = await tenantApi.listTenants();
+          if (version !== generation.current) return;
+          apiReachable = true;
+          setServerApiReachable(true);
+          if (tenantRes.institutes.length > 0) {
+            hasServerTenants = true;
+            const ws = await tenantApi.getWorkspace(tenantRes.institutes[0].institute.id);
+            if (version !== generation.current) return;
+            const mergedInsts: Institute[] = tenantRes.institutes.map((t) =>
+              t.institute.id === ws.institute.id
+                ? ws.institute
+                : {
+                    id: t.institute.id,
+                    name: t.institute.name,
+                    city: t.institute.city,
+                    segment: (['Coaching', 'School', 'Preschool', 'Skill Institute'].includes(t.institute.segment)
+                      ? t.institute.segment
+                      : 'Coaching') as Institute['segment'],
+                    deskMode: 'both',
+                    monthlyAdSpend: 0,
+                    avgAdmissionValue: 0,
+                    activeStudents: 0,
+                    retainerFee: 0,
+                    performanceRate: 0,
+                  },
+            );
+            setServerRbacMode(true);
+            applyServerWorkspace(ws, mergedInsts);
+          }
+        } catch {
+          // Server API unreachable (static hosting) or unconfigured; fall back cleanly to Firestore Owner mode.
+          if (version === generation.current) setServerApiReachable(false);
+        }
+
+        if (!hasServerTenants) {
+          try {
+            await syncUserProfile({
+              uid: nextUser.uid,
+              email: nextUser.email || '',
+              displayName: nextUser.displayName || 'Owner',
+              role: 'Owner',
+            });
+            const snap = await fetchWorkspaceData(nextUser.uid);
+            if (version === generation.current) applySnapshot(snap);
+          } catch (firestoreErr) {
+            if (apiReachable) {
+              if (version === generation.current) setCloudNeedsSeed(true);
+            } else {
+              throw firestoreErr;
+            }
+          }
+        }
+      } catch (err) {
+        if (version === generation.current) {
+          setAuthError(err instanceof Error ? err.message : 'Unable to sync workspace.');
+        }
+      } finally {
+        if (version === generation.current) setSyncingCloud(false);
+      }
     });
-    return () => { ++generation.current; unsubscribe(); };
+    return () => {
+      ++generation.current;
+      unsubscribe();
+    };
   }, []);
-  useEffect(() => { setSelectedLeadId(null); setSelectedFeeId(null); }, [selectedInstituteId]);
+
+  useEffect(() => {
+    setSelectedLeadId(null);
+    setSelectedFeeId(null);
+  }, [selectedInstituteId]);
 
   const activeInstitute = useMemo(
     () => institutes.find((i) => i.id === selectedInstituteId) ?? institutes[0],
@@ -143,13 +410,41 @@ function EduYieldWorkspace() {
   );
 
   const instituteFees = useMemo(
-    () => feeAccounts.filter((f) => f.instituteId === activeInstitute?.id).map(f => ({...f, daysOverdue: computeFeeDue(f) > 0 ? overdueDays(f.dueDate, new Date(clock)) : 0})),
+    () =>
+      feeAccounts
+        .filter((f) => f.instituteId === activeInstitute?.id)
+        .map((f) => ({
+          ...f,
+          daysOverdue: computeFeeDue(f) > 0 ? overdueDays(f.dueDate, new Date(clock)) : 0,
+        })),
     [feeAccounts, activeInstitute?.id, clock],
   );
 
   const instituteTasks = useMemo(
-    () => tasks.filter((t) => t.instituteId === activeInstitute?.id && !(t.desk === 'fees' && feeAccounts.find(f => f.id === t.entityId)?.holdSensitive && t.channel !== 'Principal Review')).map(t => ({...t, elapsedMinutes: t.status === 'Pending' ? Math.max(0, Math.floor((clock - Date.parse(t.dueAt))/60000) + t.slaMinutes) : t.elapsedMinutes})),
+    () =>
+      tasks
+        .filter(
+          (t) =>
+            t.instituteId === activeInstitute?.id &&
+            !(
+              t.desk === 'fees' &&
+              feeAccounts.find((f) => f.id === t.entityId)?.holdSensitive &&
+              t.channel !== 'Principal Review'
+            ),
+        )
+        .map((t) => ({
+          ...t,
+          elapsedMinutes:
+            t.status === 'Pending'
+              ? Math.max(0, Math.floor((clock - Date.parse(t.dueAt)) / 60000) + t.slaMinutes)
+              : t.elapsedMinutes,
+        })),
     [tasks, activeInstitute?.id, feeAccounts, clock],
+  );
+
+  const institutePayments = useMemo(
+    () => payments.filter((p) => p.instituteId === activeInstitute?.id),
+    [payments, activeInstitute?.id],
   );
 
   const pendingTaskCount = useMemo(
@@ -158,14 +453,87 @@ function EduYieldWorkspace() {
   );
 
   const selectedLead = useMemo(
-    () => (selectedLeadId ? leads.find((l) => l.id === selectedLeadId) ?? null : null),
-    [leads, selectedLeadId],
+    () => (selectedLeadId ? instituteLeads.find((l) => l.id === selectedLeadId) ?? null : null),
+    [instituteLeads, selectedLeadId],
   );
 
   const selectedFeeAccount = useMemo(
-    () => (selectedFeeId ? feeAccounts.find((f) => f.id === selectedFeeId) ?? null : null),
-    [feeAccounts, selectedFeeId],
+    () => (selectedFeeId ? instituteFees.find((f) => f.id === selectedFeeId) ?? null : null),
+    [instituteFees, selectedFeeId],
   );
+
+  const visibleNavItems = useMemo(() => {
+    if (!user || !serverRbacMode || !activeMembership) return NAV_ITEMS;
+    const r = activeMembership.role;
+    if (r === 'Parent') {
+      return NAV_ITEMS.filter((item) => item.id === 'parent');
+    }
+    return NAV_ITEMS.filter((item) => {
+      switch (item.id) {
+        case 'overview':
+          return hasRolePermission(r, 'tenant:view');
+        case 'admissions':
+          return hasRolePermission(r, 'leads:view');
+        case 'fees':
+          return hasRolePermission(r, 'fees:view');
+        case 'tasks':
+          return hasRolePermission(r, 'tasks:work');
+        case 'playbooks':
+          return hasRolePermission(r, 'tenant:view');
+        case 'audit':
+          return (
+            hasRolePermission(r, 'audit:view') ||
+            hasRolePermission(r, 'leads:write') ||
+            hasRolePermission(r, 'fees:write')
+          );
+        case 'parent':
+          return hasRolePermission(r, 'fees:view') || hasRolePermission(r, 'parent:self_view');
+        case 'governance':
+          return hasRolePermission(r, 'tenant:view');
+      }
+    });
+  }, [user, serverRbacMode, activeMembership]);
+
+  useEffect(() => {
+    if (visibleNavItems.length > 0 && !visibleNavItems.some((item) => item.id === activeTab)) {
+      setActiveTab(visibleNavItems[0].id);
+    }
+  }, [visibleNavItems, activeTab]);
+
+  async function handleSelectInstitute(nextId: string) {
+    setSelectedInstituteId(nextId);
+    if (user && serverRbacMode && nextId) {
+      setSyncingCloud(true);
+      setAuthError(null);
+      try {
+        const ws = await tenantApi.getWorkspace(nextId);
+        applyServerWorkspace(ws);
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to switch institute workspace.');
+      } finally {
+        setSyncingCloud(false);
+      }
+    }
+  }
+
+  async function handleAcceptInviteOnboard(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user || !inviteTokenInput.trim()) return;
+    setAcceptingInvite(true);
+    setInviteError(null);
+    try {
+      const accepted = await tenantApi.acceptInvite({
+        token: inviteTokenInput.trim(),
+        displayName: user.displayName || user.email || 'Team Member',
+      });
+      setInviteTokenInput('');
+      await refreshServerWorkspace(accepted.membership.instituteId);
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'Unable to accept invitation.');
+    } finally {
+      setAcceptingInvite(false);
+    }
+  }
 
   async function handleSignIn() {
     setAuthError(null);
@@ -178,101 +546,843 @@ function EduYieldWorkspace() {
 
   const id = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
   function auditRecord(params: Omit<TimelineInteraction, 'id' | 'timestamp' | 'actor'>): TimelineInteraction {
-    return {...params, summary: params.summary.trim().slice(0,800) || 'No additional note.', id: id('int'), timestamp: new Date().toISOString(), actor: user ? user.uid : 'Demo operator'};
+    return {
+      ...params,
+      summary: params.summary.trim().slice(0, 800) || 'No additional note.',
+      id: id('int'),
+      timestamp: new Date().toISOString(),
+      actor: user ? user.uid : 'Demo operator',
+    };
   }
-  function create(collection: Change['collection'], data: {id:string}): Change { return {collection,id:data.id,data,create:true}; }
-  function update(collection: Change['collection'], id:string, data:object): Change { return {collection,id,data}; }
-  async function run(action: () => Promise<void>) {
-    if (busy.current || syncingCloud || (user && !activeInstitute && !cloudNeedsSeed)) return;
-    busy.current = true; setSaving(true); setAuthError(null);setNotice(null);
-    try { await action(); setNotice(user ? 'Workspace action completed.' : 'Demo updated (not saved).'); } catch (err) { setAuthError(err instanceof Error ? err.message : 'Save failed. No changes confirmed.'); }
-    finally { busy.current = false; setSaving(false); }
+  function create(collection: Change['collection'], data: { id: string }): Change {
+    return { collection, id: data.id, data, create: true };
   }
+  function update(collection: Change['collection'], id: string, data: object): Change {
+    return { collection, id, data };
+  }
+
+  async function run(action: () => Promise<void>): Promise<boolean> {
+    if (busy.current || syncingCloud || (user && !activeInstitute && !cloudNeedsSeed)) return false;
+    busy.current = true;
+    setSaving(true);
+    setAuthError(null);
+    setNotice(null);
+    try {
+      await action();
+      setNotice(user ? 'Workspace action completed.' : 'Demo updated (not saved).');
+      return true;
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Save failed. No changes confirmed.');
+      return false;
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  }
+
   async function save(changes: Change[], local: () => void) {
-    if (user) { const uid=user.uid; await commitChanges(uid, changes); try {const snap=await fetchWorkspaceData(uid); if(auth.currentUser?.uid===uid)applySnapshot(snap);} catch {throw new Error('Write committed, but refresh failed. Reload before retrying to avoid duplicates.');} }
-    else local();
+    if (user) {
+      const uid = user.uid;
+      await commitChanges(uid, changes);
+      try {
+        const snap = await fetchWorkspaceData(uid);
+        if (auth.currentUser?.uid === uid) applySnapshot(snap);
+      } catch {
+        throw new Error('Write committed, but refresh failed. Reload before retrying to avoid duplicates.');
+      }
+    } else {
+      local();
+    }
   }
+
   async function handleCreateWorkspace(e: React.FormEvent) {
-    e.preventDefault(); if (!user) return;
-    const name = workspaceName.trim(), city = workspaceCity.trim();
-    if (name.length < 2 || city.length < 2) { setAuthError('Enter institute name and city.'); return; }
-    await run(async () => {
-      const institute: Institute = {id:id('inst'), name, city, segment:workspaceSegment, deskMode:'both', monthlyAdSpend:0, avgAdmissionValue:0, activeStudents:0, retainerFee:0, performanceRate:0};
-      await save([create('institutes', institute)], () => {});
+    e.preventDefault();
+    if (!user) return;
+    const name = workspaceName.trim();
+    const city = workspaceCity.trim();
+    if (name.length < 2 || city.length < 2) {
+      setAuthError('Enter institute name and city.');
+      return;
+    }
+    const ok = await run(async () => {
+      if (serverApiReachable || serverRbacMode) {
+        const created = await tenantApi.createTenant({
+          name,
+          city,
+          segment: workspaceSegment,
+          ownerName: user.displayName || 'Owner',
+        });
+        await refreshServerWorkspace(created.institute.id);
+      } else {
+        const institute: Institute = {
+          id: id('inst'),
+          name,
+          city,
+          segment: workspaceSegment,
+          deskMode: 'both',
+          monthlyAdSpend: 0,
+          avgAdmissionValue: 0,
+          activeStudents: 0,
+          retainerFee: 0,
+          performanceRate: 0,
+        };
+        await save([create('institutes', institute)], () => {});
+        setSelectedInstituteId(institute.id);
+      }
     });
+    if (ok) {
+      setWorkspaceName('');
+      setWorkspaceCity('');
+      setShowAddInstituteModal(false);
+    }
   }
+
   function appendAudit(params: Omit<TimelineInteraction, 'id' | 'timestamp'>) {
+    if (user && serverRbacMode && activeInstitute) {
+      void run(async () => {
+        await tenantApi.addNote(activeInstitute.id, {
+          entityId: params.entityId,
+          entityType: params.entityType,
+          channel: params.channel,
+          outcome: params.outcome,
+          summary: params.summary,
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+      });
+      return;
+    }
     const record = auditRecord(params);
-    void run(() => save([create('interactions', record)], () => setInteractions(prev => [record,...prev])));
+    void run(() => save([create('interactions', record)], () => setInteractions((prev) => [record, ...prev])));
   }
-  function handleAddLead(input: Omit<LeadRecord, 'id' | 'createdAt'>) { handleImportLeads([input]); }
-  function handleImportLeads(imported: Omit<LeadRecord, 'id' | 'createdAt'>[]) {
-    void run(async () => {
+
+  function handleAddLead(input: Omit<LeadRecord, 'id' | 'createdAt'>): Promise<boolean> {
+    return handleImportLeads([input]);
+  }
+
+  function handleImportLeads(imported: Omit<LeadRecord, 'id' | 'createdAt'>[]): Promise<boolean> {
+    return run(async () => {
       if (imported.length > 100) throw new Error('Import at most 100 rows at a time.');
-      const records = imported.map(item => { if (!item.studentName.trim() || !item.guardianName.trim() || !item.courseInterest.trim() || !/^\+?[\d\s-]{10,24}$/.test(item.phone) || !Number.isFinite(item.feeValue) || item.feeValue < 0 || item.feeValue > 10000000) throw new Error('Invalid lead data.'); return {...item, assignedTo:'Owner', id:id('lead'), createdAt:new Date().toISOString()}; });
+      for (const item of imported) {
+        if (
+          !item.studentName.trim() ||
+          !item.guardianName.trim() ||
+          !item.courseInterest.trim() ||
+          !/^\+?[\d\s-]{10,24}$/.test(item.phone) ||
+          !Number.isFinite(item.feeValue) ||
+          item.feeValue < 0 ||
+          item.feeValue > 10000000
+        ) {
+          throw new Error('Invalid lead data.');
+        }
+      }
+      if (user && serverRbacMode && activeInstitute) {
+        try {
+          for (const item of imported) {
+            await tenantApi.createLead(activeInstitute.id, item);
+          }
+        } finally {
+          await refreshServerWorkspace(activeInstitute.id);
+        }
+        return;
+      }
+      const records = imported.map((item) => ({
+        ...item,
+        assignedTo: user ? 'Owner' : item.assignedTo || 'Owner',
+        id: id('lead'),
+        createdAt: new Date().toISOString(),
+      }));
       const newTasks = records.map(firstCallTask);
-      const notes = records.map(l => auditRecord({instituteId:l.instituteId, entityId:l.id, entityType:'lead', channel:'Audit', outcome:'Lead created', summary:'Manual follow-up task created. No message sent.'}));
-      await save([...records.map(l => create('leads',l)), ...newTasks.map(t => create('tasks',t)), ...notes.map(n=>create('interactions',n))], () => {setLeads(prev=>[...records,...prev]);setTasks(prev=>[...newTasks,...prev]);setInteractions(prev=>[...notes,...prev]);});
+      const notes = records.map((l) =>
+        auditRecord({
+          instituteId: l.instituteId,
+          entityId: l.id,
+          entityType: 'lead',
+          channel: 'Audit',
+          outcome: 'Lead created',
+          summary: 'Manual follow-up task created. No message sent.',
+        }),
+      );
+      await save(
+        [
+          ...records.map((l) => create('leads', l)),
+          ...newTasks.map((t) => create('tasks', t)),
+          ...notes.map((n) => create('interactions', n)),
+        ],
+        () => {
+          setLeads((prev) => [...records, ...prev]);
+          setTasks((prev) => [...newTasks, ...prev]);
+          setInteractions((prev) => [...notes, ...prev]);
+        },
+      );
     });
   }
-  function handleAdvanceLeadStage(leadId:string, nextStage:LeadStage, note:string, demoSlot?:string) {
-    const target = instituteLeads.find(l=>l.id===leadId); if (!target) return;
-    void run(async () => {
-      if (['Admitted','Lost'].includes(target.stage)) throw new Error('Closed lead cannot be changed.');
+
+  function handleAdvanceLeadStage(
+    leadId: string,
+    nextStage: LeadStage,
+    note: string,
+    demoSlot?: string,
+    lostReason?: string,
+  ): Promise<boolean> {
+    const target = instituteLeads.find((l) => l.id === leadId);
+    if (!target) return Promise.resolve(false);
+    return run(async () => {
+      if (['Admitted', 'Lost'].includes(target.stage)) throw new Error('Closed lead cannot be changed.');
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.advanceLeadStage(activeInstitute.id, leadId, {
+          nextStage,
+          note,
+          demoSlot,
+          lostReason,
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
       const contacted = nextStage === 'Contacted' && target.firstContactedAt === null;
-      const patch = {stage:nextStage, firstContactedAt: contacted ? new Date().toISOString() : target.firstContactedAt, responseMinutes: contacted ? Math.max(0,Math.ceil((Date.now()-Date.parse(target.createdAt))/60000)) : target.responseMinutes, demoSlot:demoSlot ?? target.demoSlot, lastNote:note.slice(0,600)};
-      const entry = auditRecord({instituteId:target.instituteId, entityId:leadId, entityType:'lead', channel:'Audit', outcome:`Stage -> ${nextStage}`,summary:note});
-      const initialTask=contacted?instituteTasks.find(t=>t.id===`task-${leadId}` && t.status==='Pending'):undefined;
-      const taskPatch={status:'Completed' as const,outcome:'First contact logged',notes:'Owner recorded contact in admissions desk.'};
-      await save([update('leads',leadId,patch),create('interactions',entry),...(initialTask?[update('tasks',initialTask.id,taskPatch)]:[])],()=>{setLeads(prev=>prev.map(l=>l.id===leadId?{...l,...patch}:l));setInteractions(prev=>[entry,...prev]);if(initialTask)setTasks(prev=>prev.map(t=>t.id===initialTask.id?{...t,...taskPatch}:t));});
+      const patch = {
+        stage: nextStage,
+        firstContactedAt: contacted ? new Date().toISOString() : target.firstContactedAt,
+        responseMinutes: contacted
+          ? Math.max(0, Math.ceil((Date.now() - Date.parse(target.createdAt)) / 60000))
+          : target.responseMinutes,
+        demoSlot: demoSlot ?? target.demoSlot,
+        lostReason: nextStage === 'Lost' ? (lostReason || 'Not specified').slice(0, 120) : target.lostReason,
+        lastNote: note.slice(0, 600),
+      };
+      const entry = auditRecord({
+        instituteId: target.instituteId,
+        entityId: leadId,
+        entityType: 'lead',
+        channel: 'Audit',
+        outcome: `Stage -> ${nextStage}`,
+        summary: note,
+      });
+      const initialTask = contacted
+        ? instituteTasks.find((t) => t.id === `task-${leadId}` && t.status === 'Pending')
+        : undefined;
+      const taskPatch = {
+        status: 'Completed' as const,
+        outcome: 'First contact logged',
+        notes: 'Operator recorded contact in admissions desk.',
+      };
+      await save(
+        [
+          update('leads', leadId, patch),
+          create('interactions', entry),
+          ...(initialTask ? [update('tasks', initialTask.id, taskPatch)] : []),
+        ],
+        () => {
+          setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, ...patch } : l)));
+          setInteractions((prev) => [entry, ...prev]);
+          if (initialTask) {
+            setTasks((prev) => prev.map((t) => (t.id === initialTask.id ? { ...t, ...taskPatch } : t)));
+          }
+        },
+      );
     });
   }
-  function handleRecordPayment(accountId:string, amount:number, mode:PaymentMode, reference:string) {
-    const target = instituteFees.find(f=>f.id===accountId); if (!target) return;
-    void run(async () => {
-      if (!reference.trim()) throw new Error('Enter the actual payment reference.');
-      const entry = auditRecord({instituteId:target.instituteId, entityId:accountId, entityType:'fee', channel:'Payment', outcome:'Manual payment logged (unverified)', summary:`₹${amount} via ${mode}. Bank verification pending.`});
-      if (user) { const uid=user.uid; await recordManualPayment(uid,target,amount,mode,reference,entry); try {const snap=await fetchWorkspaceData(uid); if(auth.currentUser?.uid===uid)applySnapshot(snap);} catch {throw new Error('Payment entry committed, but refresh failed. Reload before retrying.');} }
-      else { const patch = computePaymentPatch(target,amount,mode); setFeeAccounts(prev=>prev.map(f=>f.id===accountId?{...f,...patch}:f));setInteractions(prev=>[entry,...prev]); }
+
+  function handleRecordPayment(
+    accountId: string,
+    amount: number,
+    mode: PaymentMode,
+    reference: string,
+  ): Promise<boolean> {
+    const target = instituteFees.find((f) => f.id === accountId);
+    if (!target) return Promise.resolve(false);
+    return run(async () => {
+      const normalizedRef = reference.trim().toUpperCase();
+      if (!normalizedRef) throw new Error('Enter the actual payment reference.');
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.recordManualPayment(activeInstitute.id, accountId, {
+          amount,
+          mode,
+          reference: normalizedRef,
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const entry = auditRecord({
+        instituteId: target.instituteId,
+        entityId: accountId,
+        entityType: 'fee',
+        channel: 'Payment',
+        outcome: 'Manual payment logged (unverified)',
+        summary: `₹${amount} via ${mode} (Ref: ${normalizedRef}). Bank verification pending.`,
+      });
+      if (user) {
+        const uid = user.uid;
+        await recordManualPayment(uid, target, amount, mode, normalizedRef, entry);
+        try {
+          const snap = await fetchWorkspaceData(uid);
+          if (auth.currentUser?.uid === uid) applySnapshot(snap);
+        } catch {
+          throw new Error('Payment entry committed, but refresh failed. Reload before retrying.');
+        }
+      } else {
+        if (
+          payments.some(
+            (p) => p.instituteId === target.instituteId && p.reference.toUpperCase() === normalizedRef,
+          )
+        ) {
+          throw new Error('Payment reference already recorded.');
+        }
+        const patch = computePaymentPatch(target, amount, mode);
+        const receipt: PaymentReceipt = {
+          id: id('pay'),
+          instituteId: target.instituteId,
+          accountId: target.id,
+          amount,
+          mode,
+          reference: normalizedRef,
+          source: 'manual',
+          createdAt: new Date().toISOString(),
+        };
+        setFeeAccounts((prev) => prev.map((f) => (f.id === accountId ? { ...f, ...patch } : f)));
+        setPayments((prev) => [receipt, ...prev]);
+        setInteractions((prev) => [entry, ...prev]);
+      }
     });
   }
-  function feeChange(target: FeeAccountRecord, patch: Partial<FeeAccountRecord>, outcome: string, summary: string) {
-    const entry = auditRecord({instituteId:target.instituteId,entityId:target.id,entityType:'fee',channel:'Audit',outcome,summary});
-    return save([update('feeAccounts',target.id,patch),create('interactions',entry)],()=>{setFeeAccounts(prev=>prev.map(f=>f.id===target.id?{...f,...patch}:f));setInteractions(prev=>[entry,...prev]);});
+
+  function feeChange(
+    target: FeeAccountRecord,
+    patch: Partial<FeeAccountRecord>,
+    outcome: string,
+    summary: string,
+  ) {
+    const entry = auditRecord({
+      instituteId: target.instituteId,
+      entityId: target.id,
+      entityType: 'fee',
+      channel: 'Audit',
+      outcome,
+      summary,
+    });
+    return save([update('feeAccounts', target.id, patch), create('interactions', entry)], () => {
+      setFeeAccounts((prev) => prev.map((f) => (f.id === target.id ? { ...f, ...patch } : f)));
+      setInteractions((prev) => [entry, ...prev]);
+    });
   }
-  function handleLogPromise(accountId:string, amount:number, promiseDate:string) {
-    const target=instituteFees.find(f=>f.id===accountId); if (!target) return;
-    void run(async()=>{if(target.holdSensitive || !Number.isFinite(amount) || amount<=0 || amount>computeFeeDue(target) || promiseDate<indiaDate())throw new Error('Invalid promise or account on hold.'); overdueDays(promiseDate); await feeChange(target,{promiseStatus:'Active',promiseAmount:amount,promiseDate},'Promise logged',`Parent commitment ₹${amount} by ${promiseDate}. No automated reminder scheduled.`);});
+
+  function handleLogPromise(accountId: string, amount: number, promiseDate: string): Promise<boolean> {
+    const target = instituteFees.find((f) => f.id === accountId);
+    if (!target) return Promise.resolve(false);
+    return run(async () => {
+      if (
+        target.holdSensitive ||
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        amount > computeFeeDue(target) ||
+        promiseDate < indiaDate()
+      ) {
+        throw new Error('Invalid promise or account on hold.');
+      }
+      overdueDays(promiseDate);
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.logPromise(activeInstitute.id, accountId, { amount, promiseDate });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      await feeChange(
+        target,
+        { promiseStatus: 'Active', promiseAmount: amount, promiseDate },
+        'Promise logged',
+        `Parent commitment ₹${amount} by ${promiseDate}. No automated reminder scheduled.`,
+      );
+    });
   }
-  function handleToggleHold(accountId:string,nextHold:boolean,reason:string) {
-    const target=instituteFees.find(f=>f.id===accountId); if(!target)return;
-    void run(()=>feeChange(target,{holdSensitive:nextHold,holdReason:nextHold?(reason.trim().slice(0,240)||'Sensitive case'):null,cadenceStage:nextHold?'Hold':computeFeeDue(target)===0?'Settled':'Manual review'},nextHold?'Hold enabled':'Hold released','Operator recorded a sensitive-case status change.'));
+
+  function handleToggleHold(accountId: string, nextHold: boolean, reason: string): Promise<boolean> {
+    const target = instituteFees.find((f) => f.id === accountId);
+    if (!target) return Promise.resolve(false);
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.toggleHold(activeInstitute.id, accountId, {
+          holdSensitive: nextHold,
+          reason: reason.trim().slice(0, 240) || 'Sensitive case',
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      await feeChange(
+        target,
+        {
+          holdSensitive: nextHold,
+          holdReason: nextHold ? reason.trim().slice(0, 240) || 'Sensitive case' : null,
+          cadenceStage: nextHold ? 'Hold' : computeFeeDue(target) === 0 ? 'Settled' : 'Manual review',
+        },
+        nextHold ? 'Hold enabled' : 'Hold released',
+        nextHold
+          ? `Principal Hold enabled: ${reason.trim().slice(0, 240) || 'Sensitive case'}.`
+          : 'Operator released sensitive-case hold.',
+      );
+    });
   }
-  function handleAddFeeAccount(input:Omit<FeeAccountRecord,'id'>) {handleImportFees([input]);}
-  function handleImportFees(imported:Omit<FeeAccountRecord,'id'>[]) {
-    void run(async()=>{if(imported.length>100)throw new Error('Import at most 100 rows at a time.');const records=imported.map(f=>{const record={...f,id:id('fee'),daysOverdue:computeFeeDue(f)>0?overdueDays(f.dueDate):0};validateFee(record);return record;});const notes=records.map(f=>auditRecord({instituteId:f.instituteId,entityId:f.id,entityType:'fee',channel:'Audit',outcome:'Ledger added',summary:'Manual ledger record created.'}));await save([...records.map(f=>create('feeAccounts',f)),...notes.map(n=>create('interactions',n))],()=>{setFeeAccounts(prev=>[...records,...prev]);setInteractions(prev=>[...notes,...prev]);});});
+
+  function handleApplyConcession(
+    accountId: string,
+    concessionAmount: number,
+    reason: string,
+    approver: string,
+  ): Promise<boolean> {
+    const target = instituteFees.find((f) => f.id === accountId);
+    if (!target) return Promise.resolve(false);
+    return run(async () => {
+      const patch = computeConcessionPatch(target, concessionAmount, reason, approver);
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.approveConcession(activeInstitute.id, accountId, {
+          amount: concessionAmount,
+          reason,
+          approver,
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      await feeChange(
+        target,
+        patch,
+        concessionAmount > 0 ? 'Concession approved' : 'Concession cleared',
+        concessionAmount > 0
+          ? `Approved ₹${patch.concessionAmount} concession (${patch.concessionReason}) by ${patch.concessionApprover}.`
+          : 'Concession reset to ₹0.',
+      );
+    });
   }
+
+  function handleUpdateReconciliation(
+    accountId: string,
+    nextStatus: ReconciliationStatus,
+    note: string,
+  ): Promise<boolean> {
+    const target = instituteFees.find((f) => f.id === accountId);
+    if (!target) return Promise.resolve(false);
+    return run(async () => {
+      const cleanNote = note.trim().slice(0, 240);
+      if (!cleanNote) throw new Error('Reconciliation note is required.');
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.updateReconciliation(activeInstitute.id, accountId, {
+          status: nextStatus,
+          note: cleanNote,
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      await feeChange(
+        target,
+        { reconciliationStatus: nextStatus },
+        `Reconciliation -> ${nextStatus}`,
+        cleanNote,
+      );
+    });
+  }
+
+  function handleBulkAssignLeads(leadIds: string[], assigneeName: string): Promise<boolean> {
+    if (!leadIds.length || !assigneeName.trim()) return Promise.resolve(false);
+    const cleanName = assigneeName.trim().slice(0, 80);
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.bulkAssignLeads(activeInstitute.id, { leadIds, assigneeName: cleanName });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const targetSet = new Set(leadIds);
+      const validIds = instituteLeads
+        .filter((l) => targetSet.has(l.id) && l.stage !== 'Admitted' && l.stage !== 'Lost')
+        .map((l) => l.id);
+      if (!validIds.length) throw new Error('No open leads selected.');
+      await save(
+        validIds.map((lid) => update('leads', lid, { assignedTo: cleanName })),
+        () => {
+          setLeads((prev) =>
+            prev.map((l) => (validIds.includes(l.id) ? { ...l, assignedTo: cleanName } : l)),
+          );
+        },
+      );
+    });
+  }
+
+  function handleRecordRefund(
+    accountId: string,
+    amount: number,
+    reason: string,
+    reference: string,
+    approvedBy: string,
+  ): Promise<boolean> {
+    const target = instituteFees.find((f) => f.id === accountId);
+    if (!target) return Promise.resolve(false);
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.recordRefund(activeInstitute.id, accountId, {
+          amount,
+          reason,
+          reference,
+          approvedBy,
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      if (user) {
+        throw new Error('Server RBAC API is required to record approved fee refunds.');
+      }
+      const paidPaise = Math.round(target.paidAmount * 100);
+      const refPaise = Math.round(amount * 100);
+      if (refPaise <= 0 || refPaise > paidPaise) {
+        throw new Error('Invalid refund amount.');
+      }
+      const nextPaid = (paidPaise - refPaise) / 100;
+      const entry = auditRecord({
+        instituteId: target.instituteId,
+        entityId: accountId,
+        entityType: 'fee',
+        channel: 'Payment',
+        outcome: 'Refund recorded',
+        summary: `Reversed ₹${amount} (Ref: ${reference.toUpperCase()}) — ${reason}`,
+      });
+      setFeeAccounts((prev) =>
+        prev.map((f) =>
+          f.id === accountId ? { ...f, paidAmount: nextPaid, cadenceStage: f.holdSensitive ? 'Hold' : 'Manual review' } : f,
+        ),
+      );
+      setInteractions((prev) => [entry, ...prev]);
+    });
+  }
+
+  function handleResolveParentRequest(requestId: string, resolutionNote: string): Promise<boolean> {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.resolveParentRequest(activeInstitute.id, requestId, resolutionNote);
+        await refreshServerWorkspace(activeInstitute.id);
+      }
+    });
+  }
+
+  function handleSaveInstallmentPlan(accountId: string, count: number, startDate: string): Promise<boolean> {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.saveInstallmentPlan(activeInstitute.id, accountId, { count, startDate });
+        await refreshServerWorkspace(activeInstitute.id);
+      }
+    });
+  }
+
+  async function handleInitiatePaymentIntent(accountId: string, amount: number): Promise<string | null> {
+    let createdId: string | null = null;
+    await run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        const res = await tenantApi.createPaymentIntent(activeInstitute.id, accountId, amount);
+        createdId = res.intent.id;
+      } else {
+        throw new Error('Server RBAC mode is required to track payment gateway intents.');
+      }
+    });
+    return createdId;
+  }
+
+  async function handleBatchCsvImport(
+    mode: 'leads' | 'fees',
+    csvText: string,
+  ): Promise<{ id: string; importedCount: number; duplicateCount: number } | null> {
+    if (!user || !serverRbacMode || !activeInstitute) return null;
+    let jobResult: { id: string; importedCount: number; duplicateCount: number } | null = null;
+    await run(async () => {
+      const res = await tenantApi.importCsvBatch(activeInstitute.id, {
+        mode,
+        csvText,
+        avgAdmissionValue: activeInstitute.avgAdmissionValue,
+      });
+      jobResult = {
+        id: res.job.id,
+        importedCount: res.job.importedCount,
+        duplicateCount: res.job.duplicateCount,
+      };
+      await refreshServerWorkspace(activeInstitute.id);
+    });
+    return jobResult;
+  }
+
+  function handleAddFeeAccount(input: Omit<FeeAccountRecord, 'id'>): Promise<boolean> {
+    return handleImportFees([input]);
+  }
+
+  function handleImportFees(imported: Omit<FeeAccountRecord, 'id'>[]): Promise<boolean> {
+    return run(async () => {
+      if (imported.length > 100) throw new Error('Import at most 100 rows at a time.');
+      const records = imported.map((f) => {
+        const record = {
+          ...f,
+          id: id('fee'),
+          daysOverdue: computeFeeDue(f) > 0 ? overdueDays(f.dueDate) : 0,
+        };
+        validateFee(record);
+        return record;
+      });
+      if (user && serverRbacMode && activeInstitute) {
+        try {
+          for (const item of imported) {
+            await tenantApi.createFeeAccount(activeInstitute.id, item);
+          }
+        } finally {
+          await refreshServerWorkspace(activeInstitute.id);
+        }
+        return;
+      }
+      const notes = records.map((f) =>
+        auditRecord({
+          instituteId: f.instituteId,
+          entityId: f.id,
+          entityType: 'fee',
+          channel: 'Audit',
+          outcome: 'Ledger added',
+          summary: 'Manual ledger record created.',
+        }),
+      );
+      await save(
+        [...records.map((f) => create('feeAccounts', f)), ...notes.map((n) => create('interactions', n))],
+        () => {
+          setFeeAccounts((prev) => [...records, ...prev]);
+          setInteractions((prev) => [...notes, ...prev]);
+        },
+      );
+    });
+  }
+
+  function handleConvertLeadToFee(lead: LeadRecord) {
+    setFeeLeadPrefill({
+      studentName: lead.studentName,
+      guardianName: lead.guardianName,
+      phone: lead.phone,
+      classBatch: lead.courseInterest,
+      totalFee: lead.feeValue,
+      preferredLanguage: lead.preferredLanguage,
+      ...(lead.branchId ? { branchId: lead.branchId } : {}),
+    });
+    setActiveTab('fees');
+  }
+
   function generateFeeReviews() {
-    void run(async()=>{
-      const existing = new Set(tasks.map(t=>t.id));
-      const records=instituteFees.map(f=>feeReviewTask(f)).filter((t):t is OperatorTask=>Boolean(t)).filter(t=>!existing.has(t.id)).slice(0,100);
-      if(!records.length)throw new Error('No new fee reviews are due today.');
-      await save(records.map(t=>create('tasks',t)),()=>setTasks(prev=>[...records,...prev]));
+    void run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        const res = await tenantApi.generateFeeReviews(activeInstitute.id);
+        if (res.generatedCount === 0) throw new Error('No new fee reviews are due today.');
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const existing = new Set(tasks.map((t) => t.id));
+      const records = instituteFees
+        .map((f) => feeReviewTask(f))
+        .filter((t): t is OperatorTask => Boolean(t))
+        .filter((t) => !existing.has(t.id))
+        .slice(0, 100);
+      if (!records.length) throw new Error('No new fee reviews are due today.');
+      await save(records.map((t) => create('tasks', t)), () => setTasks((prev) => [...records, ...prev]));
     });
   }
-  function handleCompleteTask(params:{taskId:string;status:TaskStatus;outcome:string;notes:string;flagHold?:boolean}) {
-    const task=instituteTasks.find(t=>t.id===params.taskId); if(!task || task.status==='Completed')return;
-    void run(async()=>{
-      const patch={status:params.status,outcome:params.outcome.slice(0,120),notes:params.notes.slice(0,600)};
-      const entry=auditRecord({instituteId:task.instituteId,entityId:task.entityId,entityType:task.desk==='admissions'?'lead':'fee',channel:task.channel==='Principal Review'?'Escalation':task.channel,outcome:patch.outcome,summary:patch.notes});
-      const target=params.flagHold&&task.desk==='fees'?instituteFees.find(f=>f.id===task.entityId):undefined;
-      const hold={holdSensitive:true,holdReason:'Hardship reported; owner review required.',cadenceStage:'Hold'};
-      await save([update('tasks',task.id,patch),create('interactions',entry),...(target?[update('feeAccounts',target.id,hold)]:[])],()=>{setTasks(prev=>prev.map(t=>t.id===task.id?{...t,...patch}:t));setInteractions(prev=>[entry,...prev]);if(target)setFeeAccounts(prev=>prev.map(f=>f.id===target.id?{...f,...hold}:f));});
+
+  function handleCreateTask(params: {
+    desk: 'admissions' | 'fees';
+    studentName: string;
+    contactName: string;
+    phone: string;
+    title: string;
+    channel: OperatorTask['channel'];
+    priority: OperatorTask['priority'];
+    notes?: string;
+  }): Promise<boolean> {
+    if (!activeInstitute) return Promise.resolve(false);
+    return run(async () => {
+      if (user && serverRbacMode) {
+        await tenantApi.createTask(activeInstitute.id, params);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const task: OperatorTask = {
+        id: id('task'),
+        instituteId: activeInstitute.id,
+        desk: params.desk,
+        entityId: id('manual'),
+        contactName: params.contactName,
+        studentName: params.studentName,
+        phone: params.phone,
+        channel: params.channel,
+        title: params.title,
+        assignee: role,
+        dueAt: new Date(Date.now() + 60 * 60000).toISOString(),
+        slaMinutes: 60,
+        elapsedMinutes: 0,
+        status: 'Pending',
+        priority: params.priority,
+        outcome: null,
+        notes: params.notes || 'Scheduled operator callback; no automated message sent.',
+        preferredLanguage: 'Hindi',
+      };
+      await save([create('tasks', task)], () => setTasks((prev) => [task, ...prev]));
     });
   }
-  if (!authReady || syncingCloud || (user && !activeInstitute)) return <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50"><div className="w-full max-w-md bg-white border rounded-xl p-6 space-y-4"><h1 className="text-xl font-bold">EduYield workspace</h1>{authError && <p role="alert" className="text-red-700">{authError}</p>}{cloudNeedsSeed && !syncingCloud ? <form onSubmit={handleCreateWorkspace} className="space-y-3"><p>Create a clean, private institute workspace. No sample records are imported.</p><label className="block">Institute name<input required maxLength={140} className="block w-full border p-2 rounded" value={workspaceName} onChange={e=>setWorkspaceName(e.target.value)}/></label><label className="block">City<input required maxLength={80} className="block w-full border p-2 rounded" value={workspaceCity} onChange={e=>setWorkspaceCity(e.target.value)}/></label><label className="block">Segment<select className="block w-full border p-2 rounded" value={workspaceSegment} onChange={e=>setWorkspaceSegment(e.target.value as Institute['segment'])}>{['Coaching','School','Preschool','Skill Institute'].map(s=><option key={s}>{s}</option>)}</select></label><button disabled={saving} className="bg-emerald-900 text-white rounded p-2" type="submit">{saving?'Saving…':'Create workspace'}</button></form> : <p>{syncingCloud||!authReady?'Loading private workspace…':'Workspace unavailable. Reload or sign out.'}</p>}{user && <button disabled={saving} onClick={()=>void logOut()} className="underline">Sign out</button>}</div></div>;
+
+  function handleCompleteTask(params: {
+    taskId: string;
+    status: TaskStatus;
+    outcome: string;
+    notes: string;
+    flagHold?: boolean;
+  }) {
+    const task = instituteTasks.find((t) => t.id === params.taskId);
+    if (!task || task.status === 'Completed') return;
+    void run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.completeTask(activeInstitute.id, params.taskId, {
+          status: params.status,
+          outcome: params.outcome,
+          notes: params.notes,
+          flagHold: params.flagHold,
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const patch = {
+        status: params.status,
+        outcome: params.outcome.slice(0, 120),
+        notes: params.notes.slice(0, 600),
+      };
+      const entry = auditRecord({
+        instituteId: task.instituteId,
+        entityId: task.entityId,
+        entityType: task.desk === 'admissions' ? 'lead' : 'fee',
+        channel: task.channel === 'Principal Review' ? 'Escalation' : task.channel,
+        outcome: patch.outcome,
+        summary: patch.notes,
+      });
+      const target =
+        params.flagHold && task.desk === 'fees'
+          ? instituteFees.find((f) => f.id === task.entityId)
+          : undefined;
+      const hold = {
+        holdSensitive: true,
+        holdReason: 'Hardship reported; owner review required.',
+        cadenceStage: 'Hold',
+      };
+      await save(
+        [
+          update('tasks', task.id, patch),
+          create('interactions', entry),
+          ...(target ? [update('feeAccounts', target.id, hold)] : []),
+        ],
+        () => {
+          setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, ...patch } : t)));
+          setInteractions((prev) => [entry, ...prev]);
+          if (target) {
+            setFeeAccounts((prev) => prev.map((f) => (f.id === target.id ? { ...f, ...hold } : f)));
+          }
+        },
+      );
+    });
+  }
+
+  if (!authReady || syncingCloud || (user && !activeInstitute)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
+        <div className="w-full max-w-md bg-white border rounded-xl p-6 space-y-4">
+          <h1 className="text-xl font-bold">EduYield workspace</h1>
+          {authError && (
+            <p role="alert" className="text-red-700 text-sm">
+              {authError}
+            </p>
+          )}
+          {cloudNeedsSeed && !syncingCloud ? (
+            <div className="space-y-5">
+              <form onSubmit={handleCreateWorkspace} className="space-y-3">
+                <p className="text-sm text-slate-600">
+                  Create a clean, private institute workspace. No sample records are imported.
+                </p>
+                <label className="block text-sm">
+                  Institute name
+                  <input
+                    required
+                    maxLength={140}
+                    className="mt-1 block w-full border p-2 rounded"
+                    value={workspaceName}
+                    onChange={(e) => setWorkspaceName(e.target.value)}
+                  />
+                </label>
+                <label className="block text-sm">
+                  City
+                  <input
+                    required
+                    maxLength={80}
+                    className="mt-1 block w-full border p-2 rounded"
+                    value={workspaceCity}
+                    onChange={(e) => setWorkspaceCity(e.target.value)}
+                  />
+                </label>
+                <label className="block text-sm">
+                  Segment
+                  <select
+                    className="mt-1 block w-full border p-2 rounded bg-white"
+                    value={workspaceSegment}
+                    onChange={(e) => setWorkspaceSegment(e.target.value as Institute['segment'])}
+                  >
+                    {['Coaching', 'School', 'Preschool', 'Skill Institute'].map((s) => (
+                      <option key={s}>{s}</option>
+                    ))}
+                  </select>
+                </label>
+                <button disabled={saving} className="bg-emerald-900 text-white rounded px-4 py-2 text-sm" type="submit">
+                  {saving ? 'Saving…' : 'Create workspace'}
+                </button>
+              </form>
+
+              {serverApiReachable && (
+                <form onSubmit={handleAcceptInviteOnboard} className="pt-4 border-t border-slate-200 space-y-2.5">
+                  <p className="text-xs font-semibold text-slate-700">Invited as staff or guardian?</p>
+                  {inviteError && (
+                    <p role="alert" className="text-xs text-red-700">
+                      {inviteError}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Paste invitation token (eyinv_...)"
+                      value={inviteTokenInput}
+                      onChange={(e) => setInviteTokenInput(e.target.value)}
+                      className="flex-1 border border-slate-200 p-2 rounded text-xs font-mono"
+                    />
+                    <button
+                      type="submit"
+                      disabled={acceptingInvite || !inviteTokenInput.trim()}
+                      className="px-3 py-2 text-xs font-medium border border-slate-300 rounded bg-slate-50 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      {acceptingInvite ? 'Joining…' : 'Join team'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-600">
+              {syncingCloud || !authReady
+                ? 'Loading private workspace…'
+                : 'Workspace unavailable. Reload or sign out.'}
+            </p>
+          )}
+          {user && (
+            <button disabled={saving} onClick={() => void logOut()} className="underline text-sm">
+              Sign out
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
   if (!activeInstitute) return null;
-  if (!user && showLanding) return <LandingPage onDemo={openDemo} onSignIn={handleSignIn} canSignIn={cloudConfigured} error={authError}/>;
+  if (!user && showLanding) {
+    return (
+      <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-[#F7F8F2] text-sm text-slate-600">Loading EduYield…</div>}>
+        <LandingPage onDemo={openDemo} onSignIn={handleSignIn} canSignIn={cloudConfigured} error={authError} />
+      </Suspense>
+    );
+  }
 
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Overview';
 
@@ -286,20 +1396,44 @@ function EduYieldWorkspace() {
             onClick={() => setActiveTab('overview')}
             className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            <Brand/>
+            <Brand />
           </button>
-          {!user && <button className="ey-about ml-auto" aria-label="Marketing website" title="Marketing website" onClick={openLanding}><ArrowUpRight className="w-4 h-4"/></button>}
+          {!user && (
+            <button
+              className="ey-about ml-auto"
+              aria-label="Marketing website"
+              title="Marketing website"
+              onClick={openLanding}
+            >
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Multi-Tenant Institute Switcher */}
         <div className="ey-switcher p-4 space-y-1.5">
-          <label htmlFor="institute-switcher" className="block text-xs font-medium text-slate-500">
-            YOUR INSTITUTE
-          </label>
+          <div className="flex items-center justify-between">
+            <label htmlFor="institute-switcher" className="block text-xs font-medium text-slate-500">
+              YOUR INSTITUTE
+            </label>
+            {user && (!activeMembership || activeMembership.role !== 'Parent') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setShowAddInstituteModal(true);
+                }}
+                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#1f5944] hover:underline"
+              >
+                <Plus className="w-3 h-3" />
+                Add
+              </button>
+            )}
+          </div>
           <select
             id="institute-switcher"
             value={activeInstitute.id}
-            onChange={(e) => setSelectedInstituteId(e.target.value)}
+            onChange={(e) => void handleSelectInstitute(e.target.value)}
             className="w-full px-2.5 py-2 text-xs font-medium text-slate-900 bg-[#F8F9FB] border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C3A]"
           >
             {institutes.map((inst) => (
@@ -311,8 +1445,9 @@ function EduYieldWorkspace() {
         </div>
 
         {/* Nav Links */}
-        <nav aria-label="Main navigation" className="ey-main-nav flex-1 p-3 space-y-1"><div className="ey-nav-section">WORKSPACE</div>
-          {NAV_ITEMS.map((item) => {
+        <nav aria-label="Main navigation" className="ey-main-nav flex-1 p-3 space-y-1">
+          <div className="ey-nav-section">WORKSPACE</div>
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -322,9 +1457,7 @@ function EduYieldWorkspace() {
                 onClick={() => setActiveTab(item.id)}
                 aria-current={active ? 'page' : undefined}
                 className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  active
-                    ? 'ey-nav-active'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  active ? 'ey-nav-active' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                 }`}
               >
                 <span className="inline-flex items-center gap-2.5">
@@ -345,25 +1478,50 @@ function EduYieldWorkspace() {
           })}
         </nav>
 
-        <div className="ey-sidebar-note"><span className="ey-sidebar-note-icon"><ShieldCheck className="w-4 h-4"/></span><div><strong>{user?'Private workspace':'Sample workspace'}</strong><p>{user?'Owner-managed records':'Explore with fictional data'}</p></div></div>
+        <div className="ey-sidebar-note">
+          <span className="ey-sidebar-note-icon">
+            <ShieldCheck className="w-4 h-4" />
+          </span>
+          <div>
+            <strong>{user ? 'Private workspace' : 'Sample workspace'}</strong>
+            <p>
+              {user
+                ? activeMembership
+                  ? `RBAC role: ${activeMembership.role}`
+                  : 'Owner-managed records'
+                : 'Explore with fictional data'}
+            </p>
+          </div>
+        </div>
         {/* Role Perspective Selector */}
         <div className="p-4 border-t border-slate-200 space-y-2">
           <label htmlFor="role-switcher" className="block text-xs font-medium text-slate-500">
-            Demo role preview (not access control)
+            {user && activeMembership
+              ? 'Server-enforced RBAC role'
+              : 'Demo role preview (not access control)'}
           </label>
-          <select
-            id="role-switcher"
-            value={role}
-            disabled={Boolean(user)}
-            onChange={(e) => setRole(e.target.value as UserRole)}
-            className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-[#F8F9FB] border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C3A]"
-          >
-            {ROLES.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
+          {user && activeMembership ? (
+            <div
+              id="role-switcher"
+              className="w-full px-2.5 py-1.5 text-xs font-semibold text-[#0F4C3A] bg-emerald-50 border border-emerald-200 rounded-lg"
+            >
+              {activeMembership.role}
+            </div>
+          ) : (
+            <select
+              id="role-switcher"
+              value={role}
+              disabled={Boolean(user)}
+              onChange={(e) => setRole(e.target.value as UserRole)}
+              className="w-full px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-[#F8F9FB] border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C3A]"
+            >
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </aside>
 
@@ -371,9 +1529,14 @@ function EduYieldWorkspace() {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMobileNavOpen(false)} />
-          <aside role="dialog" aria-modal="true" aria-label="Workspace navigation" className="ey-mobile-sidebar relative z-10 w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200">
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Workspace navigation"
+            className="ey-mobile-sidebar relative z-10 w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200"
+          >
             <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
-              <Brand/>
+              <Brand />
               <button
                 type="button"
                 aria-label="Close navigation menu"
@@ -390,7 +1553,7 @@ function EduYieldWorkspace() {
               <select
                 id="mobile-inst-switcher"
                 value={activeInstitute.id}
-                onChange={(e) => setSelectedInstituteId(e.target.value)}
+                onChange={(e) => void handleSelectInstitute(e.target.value)}
                 className="w-full px-2.5 py-2 text-xs font-medium bg-[#F8F9FB] border border-slate-200 rounded-lg"
               >
                 {institutes.map((inst) => (
@@ -401,7 +1564,7 @@ function EduYieldWorkspace() {
               </select>
             </div>
             <nav className="flex-1 p-3 space-y-1">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -422,7 +1585,18 @@ function EduYieldWorkspace() {
                   </button>
                 );
               })}
-              {!user && <button type="button" className="w-full px-3 py-2 text-left text-sm" onClick={()=>{setMobileNavOpen(false);openLanding();}}>Marketing website ↗</button>}
+              {!user && (
+                <button
+                  type="button"
+                  className="w-full px-3 py-2 text-left text-sm"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    openLanding();
+                  }}
+                >
+                  Marketing website ↗
+                </button>
+              )}
             </nav>
           </aside>
         </div>
@@ -430,7 +1604,6 @@ function EduYieldWorkspace() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar Contract: Breadcrumb Left — Primary Action / Account Right */}
         <header className="ey-topbar h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -444,13 +1617,16 @@ function EduYieldWorkspace() {
             <div className="flex items-center gap-2 text-sm text-slate-500 truncate">
               <span className="font-display font-semibold text-slate-900 lg:hidden">EduYield</span>
               <span className="hidden lg:inline text-slate-400">Revenue Desk</span>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true"/>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
               <span className="font-medium text-slate-900 truncate">{activeNavLabel}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <span className="ey-mode hidden md:inline-flex"><i/>{user?'Private pilot':'Demo mode'}</span>
+            <span className="ey-mode hidden md:inline-flex">
+              <i />
+              {user ? 'Private pilot' : 'Demo mode'}
+            </span>
             {authReady && user ? (
               <div className="flex items-center gap-2.5">
                 <span className="hidden sm:inline text-xs text-slate-600 max-w-[180px] truncate">
@@ -480,9 +1656,29 @@ function EduYieldWorkspace() {
           </div>
         </header>
 
-        <div className="ey-status px-5 py-2 text-xs" role="status">{user ? 'Private owner workspace · Manual pilot · No automated outreach or gateway verification.' : 'Demo only — sample data, changes are not saved. Do not enter real student information.'}{!cloudConfigured && ' Configure Firebase to enable sign-in.'}</div>
-        {saving && <div role="status" className="fixed inset-0 z-[100] bg-white/70 flex items-center justify-center"><span className="bg-white border rounded p-4">Saving workspace…</span></div>}
-        {notice && <div role="status" className="px-5 py-2 bg-emerald-50 text-emerald-900 text-xs">{notice}</div>}
+        <div className="ey-status px-5 py-2 text-xs" role="status">
+          {user
+            ? activeMembership
+              ? `Signed-in RBAC workspace (${activeMembership.role}) · Manual pilot · No automated outreach or gateway verification.`
+              : 'Private owner workspace · Manual pilot · No automated outreach or gateway verification.'
+            : 'Demo only — sample data, changes are not saved. Do not enter real student information.'}
+          {!cloudConfigured && ' Configure Firebase to enable sign-in.'}
+        </div>
+        {user && serverRbacMode && accountStatus !== 'active' && (
+          <div role="alert" className="bg-amber-50 border-b border-amber-200 px-5 py-2 text-xs text-amber-900 font-medium">
+            Notice: This institute workspace is currently <strong>{accountStatus}</strong>. Operational writes are paused; read views and archive/DSAR exports remain available.
+          </div>
+        )}
+        {saving && (
+          <div role="status" className="fixed inset-0 z-[100] bg-white/70 flex items-center justify-center">
+            <span className="bg-white border rounded p-4">Saving workspace…</span>
+          </div>
+        )}
+        {notice && (
+          <div role="status" className="px-5 py-2 bg-emerald-50 text-emerald-900 text-xs">
+            {notice}
+          </div>
+        )}
         {authError && (
           <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 lg:px-8 py-2.5 text-xs text-red-800 flex items-center justify-between">
             <span>{authError}</span>
@@ -492,13 +1688,20 @@ function EduYieldWorkspace() {
           </div>
         )}
 
-        <main key={`${activeInstitute.id}:${activeTab}`} className="ey-main flex-1 w-full max-w-[1540px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        <main
+          key={`${activeInstitute.id}:${activeTab}`}
+          className="ey-main flex-1 w-full max-w-[1540px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8"
+        >
+          <Suspense fallback={<div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">Loading workspace module…</div>}>
           {activeTab === 'overview' && (
             <OverviewView
               institute={activeInstitute}
               role={role}
               leads={instituteLeads}
               feeAccounts={instituteFees}
+              payments={institutePayments}
+              branches={workspaceBranches}
+              sessions={workspaceSessions}
               onNavigate={(tab) => setActiveTab(tab)}
             />
           )}
@@ -508,6 +1711,7 @@ function EduYieldWorkspace() {
               instituteId={activeInstitute.id}
               instituteName={activeInstitute.name}
               defaultFeeValue={activeInstitute.avgAdmissionValue}
+              branches={workspaceBranches}
               leads={instituteLeads}
               onAddLead={handleAddLead}
               onAdvanceLeadStage={handleAdvanceLeadStage}
@@ -526,6 +1730,8 @@ function EduYieldWorkspace() {
                   summary: `Reviewed ${count} cold/nurture leads for manual follow-up; no messages sent.`,
                 });
               }}
+              onConvertToFeeAccount={handleConvertLeadToFee}
+              onBulkAssign={handleBulkAssignLeads}
             />
           )}
 
@@ -533,64 +1739,245 @@ function EduYieldWorkspace() {
             <FeeDeskView
               instituteId={activeInstitute.id}
               instituteName={activeInstitute.name}
+              branches={workspaceBranches}
               accounts={instituteFees}
+              payments={institutePayments}
+              prefillLead={feeLeadPrefill}
+              onClearPrefill={() => setFeeLeadPrefill(null)}
               onRecordPayment={handleRecordPayment}
               onLogPromise={handleLogPromise}
               onToggleHold={handleToggleHold}
               onAddAccount={handleAddFeeAccount}
+              onApplyConcession={handleApplyConcession}
+              onUpdateReconciliation={handleUpdateReconciliation}
               onSelectAccount={(acc) => {
                 setSelectedLeadId(null);
                 setSelectedFeeId(acc.id);
               }}
+              onRecordRefund={handleRecordRefund}
+              parentRequests={parentRequests}
+              onResolveParentRequest={handleResolveParentRequest}
+              onSaveInstallmentPlan={handleSaveInstallmentPlan}
+              onInitiatePaymentIntent={handleInitiatePaymentIntent}
             />
           )}
 
           {activeTab === 'tasks' && (
-            <TaskQueueView onGenerateReviews={generateFeeReviews}
+            <TaskQueueView
+              onGenerateReviews={generateFeeReviews}
               instituteName={activeInstitute.name}
               tasks={instituteTasks}
+              shiftHandovers={interactions.filter(
+                (i) =>
+                  i.instituteId === activeInstitute.id &&
+                  (i.entityId === 'shift-handover' || i.outcome === 'Shift Handover'),
+              )}
               onCompleteTask={handleCompleteTask}
+              onCreateTask={handleCreateTask}
+              onLogShiftHandover={(summary) =>
+                run(async () => {
+                  if (user && serverRbacMode && activeInstitute) {
+                    await tenantApi.logShiftHandover(activeInstitute.id, summary);
+                    await refreshServerWorkspace(activeInstitute.id);
+                    return;
+                  }
+                  const record: TimelineInteraction = {
+                    ...auditRecord({
+                      instituteId: activeInstitute.id,
+                      entityId: 'shift-handover',
+                      entityType: 'lead',
+                      channel: 'Audit',
+                      outcome: 'Shift Handover',
+                      summary,
+                    }),
+                    actor: `${activeMembership?.role ?? role}`,
+                  };
+                  await save([create('interactions', record)], () =>
+                    setInteractions((prev) => [record, ...prev]),
+                  );
+                })
+              }
             />
           )}
 
-          {activeTab === 'playbooks' && <PlaybooksAiView instituteName={activeInstitute.name} />}
+          {activeTab === 'playbooks' && (
+            <PlaybooksAiView
+              instituteName={activeInstitute.name}
+              instituteId={activeInstitute.id}
+              isServerRbac={Boolean(user && serverRbacMode)}
+              leads={instituteLeads}
+              feeAccounts={instituteFees}
+            />
+          )}
 
           {activeTab === 'audit' && (
             <AuditImportView
               isDemo={!user}
+              isServerRbac={Boolean(user && serverRbacMode)}
               instituteId={activeInstitute.id}
               instituteName={activeInstitute.name}
               avgAdmissionValue={activeInstitute.avgAdmissionValue}
               existingLeadPhones={instituteLeads.map((l) => l.phone)}
-              existingFeePhones={instituteFees.map(f=>feeImportKey(f.phone,f.studentName,f.classBatch,f.dueDate))}
+              existingFeePhones={instituteFees.map((f) =>
+                feeImportKey(f.phone, f.studentName, f.classBatch, f.dueDate),
+              )}
               onImportLeads={handleImportLeads}
               onImportFees={handleImportFees}
+              onBatchCsvImport={user && serverRbacMode ? handleBatchCsvImport : undefined}
+              onRefreshWorkspace={user && serverRbacMode ? () => refreshServerWorkspace(activeInstitute.id) : undefined}
             />
           )}
+
+          {activeTab === 'governance' && (
+            <GovernanceView
+              institute={activeInstitute}
+              isDemo={!user}
+              leads={instituteLeads}
+              feeAccounts={instituteFees}
+              receiptCount={institutePayments.length}
+            />
+          )}
+
+          {activeTab === 'parent' && (
+            <ParentPortalView
+              instituteId={activeInstitute.id}
+              instituteName={activeInstitute.name}
+              isDemo={!user}
+              isServerRbac={Boolean(user && serverRbacMode)}
+              accounts={instituteFees}
+              payments={institutePayments}
+              persistedRequests={parentRequests}
+              onSubmitParentRequest={(acc, type, message) => {
+                if (user && serverRbacMode && activeInstitute) {
+                  void run(async () => {
+                    await tenantApi.submitParentRequest(activeInstitute.id, {
+                      studentAccountId: acc.id,
+                      type,
+                      message,
+                    });
+                    await refreshServerWorkspace(activeInstitute.id);
+                  });
+                } else if (type === 'dispute' && !acc.holdSensitive) {
+                  void handleToggleHold(acc.id, true, `Guardian dispute via portal: ${message}`);
+                } else {
+                  appendAudit({
+                    instituteId: activeInstitute.id,
+                    entityId: acc.id,
+                    entityType: 'fee',
+                    channel: 'Audit',
+                    actor: acc.guardianName,
+                    outcome: `Parent portal ${type}`,
+                    summary: message,
+                  });
+                }
+              }}
+            />
+          )}
+          </Suspense>
         </main>
       </div>
 
+      {/* Add Additional Institute Modal (Signed-in Owners) */}
+      {showAddInstituteModal && user && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create additional institute workspace"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900">Create Additional Institute</h2>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setShowAddInstituteModal(false)}
+                className="p-1 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateWorkspace} className="space-y-3">
+              <label className="block text-xs font-medium text-slate-700">
+                Institute Name
+                <input
+                  required
+                  maxLength={140}
+                  className="mt-1 block w-full border border-slate-200 p-2 rounded-lg text-sm"
+                  value={workspaceName}
+                  onChange={(e) => setWorkspaceName(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                City
+                <input
+                  required
+                  maxLength={80}
+                  className="mt-1 block w-full border border-slate-200 p-2 rounded-lg text-sm"
+                  value={workspaceCity}
+                  onChange={(e) => setWorkspaceCity(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Segment
+                <select
+                  className="mt-1 block w-full border border-slate-200 p-2 rounded-lg text-sm bg-white"
+                  value={workspaceSegment}
+                  onChange={(e) => setWorkspaceSegment(e.target.value as Institute['segment'])}
+                >
+                  {['Coaching', 'School', 'Preschool', 'Skill Institute'].map((s) => (
+                    <option key={s}>{s}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddInstituteModal(false)}
+                  className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  disabled={saving}
+                  type="submit"
+                  className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg"
+                >
+                  Create Institute
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Unified Student / Lead Timeline Drawer */}
-      <TimelineDrawer
-        lead={selectedLead}
-        feeAccount={selectedFeeAccount}
-        interactions={interactions}
-        onClose={() => {
-          setSelectedLeadId(null);
-          setSelectedFeeId(null);
-        }}
-        onAddNote={(entityId, entityType, summary) => {
-          appendAudit({
-            instituteId: activeInstitute.id,
-            entityId,
-            entityType,
-            channel: 'Audit',
-            actor: `${role}`,
-            outcome: 'Manual Note Logged',
-            summary,
-          });
-        }}
-      />
+      {(selectedLead || selectedFeeAccount) && (
+        <Suspense fallback={null}>
+          <TimelineDrawer
+            lead={selectedLead}
+            feeAccount={selectedFeeAccount}
+            interactions={interactions}
+            allLeads={instituteLeads}
+            allFeeAccounts={instituteFees}
+            onClose={() => {
+              setSelectedLeadId(null);
+              setSelectedFeeId(null);
+            }}
+            onAddNote={(entityId, entityType, summary) => {
+              appendAudit({
+                instituteId: activeInstitute.id,
+                entityId,
+                entityType,
+                channel: 'Audit',
+                actor: `${role}`,
+                outcome: 'Manual Note Logged',
+                summary,
+              });
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

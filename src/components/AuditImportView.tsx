@@ -1,22 +1,77 @@
-import React, { useState } from 'react';
-import { Upload, CheckCircle2, FileSpreadsheet } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Upload, FileSpreadsheet, AlertTriangle, CheckCircle2, RotateCcw, Server } from 'lucide-react';
 import {
   formatINR,
   parseAndDedupeCsv,
+  remapCsvColumns,
   type CsvImportAuditResult,
   type FeeAccountRecord,
   type LeadRecord,
 } from '../utils/revenueLogic';
+import { tenantApi } from '../lib/tenantApiClient';
 
 interface AuditImportViewProps {
   instituteId: string;
   isDemo: boolean;
+  isServerRbac?: boolean;
   instituteName: string;
   avgAdmissionValue: number;
   existingLeadPhones: string[];
   existingFeePhones: string[];
-  onImportLeads: (leads: Omit<LeadRecord, 'id' | 'createdAt'>[]) => void;
-  onImportFees: (accounts: Omit<FeeAccountRecord, 'id'>[]) => void;
+  onImportLeads: (leads: Omit<LeadRecord, 'id' | 'createdAt'>[]) => Promise<boolean>;
+  onImportFees: (accounts: Omit<FeeAccountRecord, 'id'>[]) => Promise<boolean>;
+  onBatchCsvImport?: (
+    mode: 'leads' | 'fees',
+    csvText: string,
+  ) => Promise<{ id: string; importedCount: number; duplicateCount: number } | null>;
+  onRefreshWorkspace?: () => Promise<void>;
+}
+
+const COLUMN_ALIASES: Record<string, string> = {
+  studentname: 'student',
+  student_name: 'student',
+  pupilname: 'student',
+  guardianname: 'guardian',
+  guardian_name: 'guardian',
+  parentname: 'guardian',
+  fathername: 'guardian',
+  mobile: 'phone',
+  mobileno: 'phone',
+  contact: 'phone',
+  courseinterest: 'course',
+  program: 'course',
+  classbatch: 'class',
+  batch: 'class',
+  totalfee: 'total',
+  paidamount: 'paid',
+  duedate: 'due_date',
+  feevalue: 'value',
+  leadsource: 'source',
+};
+
+const LEAD_TARGET_FIELDS = ['__ignore__', 'student', 'guardian', 'phone', 'course', 'source', 'value'] as const;
+const FEE_TARGET_FIELDS = ['__ignore__', 'student', 'guardian', 'phone', 'class', 'total', 'paid', 'due_date', 'due', 'days_overdue'] as const;
+
+function splitRawHeaderLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"' && line[i + 1] === '"') {
+      cur += '"';
+      i++;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur || out.length) out.push(cur.trim());
+  return out.filter(Boolean);
 }
 
 const SAMPLE_LEADS_CSV = [
@@ -45,38 +100,180 @@ const COMPLIANCE_ITEMS = [
 export const AuditImportView: React.FC<AuditImportViewProps> = ({
   instituteId,
   isDemo,
+  isServerRbac = false,
   instituteName,
   avgAdmissionValue,
   existingLeadPhones,
   existingFeePhones,
   onImportLeads,
   onImportFees,
+  onBatchCsvImport,
+  onRefreshWorkspace,
 }) => {
   const [importType, setImportType] = useState<'leads' | 'fees'>('leads');
   const [csvText, setCsvText] = useState(isDemo ? SAMPLE_LEADS_CSV : 'student,guardian,phone,course,source,value\n');
+  const [columnMap, setColumnMap] = useState<Record<string, string>>({});
   const [auditResult, setAuditResult] = useState<CsvImportAuditResult | null>(null);
   const [importedBanner, setImportedBanner] = useState<string | null>(null);
   const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
+  const [importJobs, setImportJobs] = useState<
+    Array<{ id: string; mode: 'leads' | 'fees'; importedCount: number; duplicateCount: number; status: 'committed' | 'rolled_back'; createdAt: string }>
+  >([]);
+  const [healthStatus, setHealthStatus] = useState<{
+    ok: boolean;
+    persistenceMode?: string;
+    aiEnabled: boolean;
+    paymentWebhooksEnabled: boolean;
+  } | null>(null);
+
+  const loadImportState = useCallback(async () => {
+    void tenantApi
+      .getHealth()
+      .then((h) => setHealthStatus(h))
+      .catch(() => setHealthStatus(null));
+
+    if (!isServerRbac || !instituteId) {
+      setImportJobs([]);
+      return;
+    }
+    try {
+      const res = await tenantApi.listImportJobs(instituteId);
+      setImportJobs(res.jobs);
+    } catch {
+      setImportJobs([]);
+    }
+  }, [isServerRbac, instituteId]);
+
+  useEffect(() => {
+    void loadImportState();
+  }, [loadImportState]);
+
+  const detectedHeaders = useMemo(() => {
+    const firstLine = csvText.replace(/^\uFEFF/, '').split(/\r?\n/)[0] ?? '';
+    return splitRawHeaderLine(firstLine);
+  }, [csvText]);
+
+  const allowedTargets = importType === 'leads' ? LEAD_TARGET_FIELDS : FEE_TARGET_FIELDS;
+
+  useEffect(() => {
+    const nextMap: Record<string, string> = {};
+    for (const raw of detectedHeaders) {
+      const key = raw.toLowerCase().replace(/[\s_-]+/g, '');
+      const normalized = COLUMN_ALIASES[key] ?? raw.trim().toLowerCase().replace(/\s+/g, '_');
+      if ((allowedTargets as readonly string[]).includes(normalized)) {
+        nextMap[raw] = normalized;
+      } else {
+        nextMap[raw] = columnMap[raw] ?? normalized;
+      }
+    }
+    setColumnMap(nextMap);
+    // Re-sync auto-detected suggestions only when raw header list changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detectedHeaders.join('|'), importType]);
 
   function handleTypeSwitch(nextType: 'leads' | 'fees') {
     setImportType(nextType);
-    setCsvText(isDemo ? (nextType === 'leads' ? SAMPLE_LEADS_CSV : SAMPLE_FEES_CSV) : (nextType === 'leads' ? 'student,guardian,phone,course,source,value\n' : 'student,guardian,phone,class,total,paid,due_date\n'));
+    setCsvText(
+      isDemo
+        ? nextType === 'leads'
+          ? SAMPLE_LEADS_CSV
+          : SAMPLE_FEES_CSV
+        : nextType === 'leads'
+          ? 'student,guardian,phone,course,source,value\n'
+          : 'student,guardian,phone,class,total,paid,due_date\n',
+    );
     setAuditResult(null);
     setImportedBanner(null);
   }
 
-  function handleAnalyzeCsv() {
-    try {
-    const existing = importType === 'leads' ? existingLeadPhones : existingFeePhones;
-    const result = parseAndDedupeCsv(csvText, existing, avgAdmissionValue, importType);
-    setAuditResult(result);
-    setImportedBanner(null);
-    } catch (e) {setAuditResult(null);setImportedBanner(e instanceof Error ? e.message : 'Invalid CSV');}
+  function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1_000_000) {
+      setImportedBanner('CSV file exceeds 1 MB. Split into batches of <= 100 rows.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCsvText(reader.result);
+        setAuditResult(null);
+        setImportedBanner(`Loaded "${file.name}". Review column mappings below before running audit.`);
+      }
+    };
+    reader.onerror = () => {
+      setImportedBanner('Could not read uploaded CSV file.');
+    };
+    reader.readAsText(file);
   }
 
-  function handleConfirmImport() {
+  function handleAnalyzeCsv() {
+    try {
+      const normalized = remapCsvColumns(csvText, columnMap);
+      const existing = importType === 'leads' ? existingLeadPhones : existingFeePhones;
+      const result = parseAndDedupeCsv(normalized, existing, avgAdmissionValue, importType);
+      setCsvText(normalized);
+      setAuditResult(result);
+      setImportedBanner(null);
+    } catch (e) {
+      setAuditResult(null);
+      setImportedBanner(e instanceof Error ? e.message : 'Invalid CSV');
+    }
+  }
+
+  const invalidRowsPreview = useMemo(() => {
+    if (!auditResult) return [];
+    return auditResult.rows
+      .map((r, idx) => {
+        const missing: string[] = [];
+        if (!r.student) missing.push('student');
+        if (!r.guardian) missing.push('guardian');
+        if (!r.phone) missing.push('phone');
+        if (importType === 'fees') {
+          if (!r.class) missing.push('class');
+          if (!r.due_date) missing.push('due_date');
+          const t = Number(r.total);
+          const p = Number(r.paid ?? 0);
+          if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(p) || p < 0 || p > t) {
+            missing.push('valid total/paid');
+          }
+        }
+        return missing.length > 0 ? { rowNum: idx + 1, student: r.student || '(empty)', missing } : null;
+      })
+      .filter((x): x is { rowNum: number; student: string; missing: string[] } => Boolean(x));
+  }, [auditResult, importType]);
+
+  const onboardingSteps = [
+    { label: 'Institute Profile Configured', done: Boolean(instituteName.trim()) },
+    { label: 'Admissions Leads Loaded (>= 1)', done: existingLeadPhones.length > 0 },
+    { label: 'Fee Ledger Accounts Loaded (>= 1)', done: existingFeePhones.length > 0 },
+    {
+      label: 'DPDP & Operations Checklist Reviewed',
+      done: Object.values(checkedItems).filter(Boolean).length === COMPLIANCE_ITEMS.length,
+    },
+  ];
+  const onboardingCompleteCount = onboardingSteps.filter((s) => s.done).length;
+
+  async function handleConfirmImport() {
     if (!auditResult || auditResult.rows.length === 0) return;
-    if (auditResult.rows.some(r => !r.student || !r.guardian || !r.phone || (importType === 'fees' && (!r.class || !r.due_date || !r.total || r.paid === undefined || !Number.isFinite(Number(r.total)) || !Number.isFinite(Number(r.paid)) || Number(r.total)<=0 || Number(r.paid)<0 || Number(r.paid)>Number(r.total))))) {setImportedBanner('Missing required fields or invalid amounts. Fix the CSV and analyze again.'); return;}
+    if (invalidRowsPreview.length > 0) {
+      setImportedBanner('Missing required fields or invalid amounts. Fix the CSV and analyze again.');
+      return;
+    }
+
+    if (isServerRbac && onBatchCsvImport) {
+      const job = await onBatchCsvImport(importType, csvText);
+      if (job) {
+        setImportedBanner(
+          `Committed server batch ${job.id}: ${job.importedCount} new ${importType} (${job.duplicateCount} duplicates skipped).`,
+        );
+        setAuditResult(null);
+        await loadImportState();
+      } else {
+        setImportedBanner('Batch import did not complete. Check the notice banner above.');
+      }
+      return;
+    }
 
     if (importType === 'leads') {
       const mapped: Omit<LeadRecord, 'id' | 'createdAt'>[] = auditResult.rows.map((r) => ({
@@ -92,7 +289,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
         stage: 'New',
         temperature: 'Warm',
         decisionMaker: 'Parent',
-        assignedTo: 'Priya Nair',
+        assignedTo: 'Owner',
         firstContactedAt: null,
         responseMinutes: null,
         demoSlot: null,
@@ -101,8 +298,13 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
         preferredLanguage: 'Hindi',
         lastNote: 'Imported via EduYield CSV Dedupe & Audit tool.',
       }));
-      onImportLeads(mapped);
-      setImportedBanner(`Submitted ${mapped.length} unique leads for ${instituteName} (${auditResult.duplicateCount} duplicates skipped). Check the workspace after save.`);
+      const ok = await onImportLeads(mapped);
+      if (ok) {
+        setImportedBanner(`Imported ${mapped.length} unique leads for ${instituteName} (${auditResult.duplicateCount} duplicates skipped).`);
+        setAuditResult(null);
+      } else {
+        setImportedBanner('Import was not confirmed. Check the error notice above.');
+      }
     } else {
       const mapped: Omit<FeeAccountRecord, 'id'>[] = auditResult.rows.map((r) => {
         const total = Number(r['total']);
@@ -135,32 +337,82 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
           lastOutboundAt: null,
         };
       });
-      onImportFees(mapped);
-      setImportedBanner(`Submitted ${mapped.length} unique fee ledger rows for ${instituteName} (${auditResult.duplicateCount} duplicates skipped). Check the workspace after save.`);
+      const ok = await onImportFees(mapped);
+      if (ok) {
+        setImportedBanner(`Imported ${mapped.length} unique fee ledger rows for ${instituteName} (${auditResult.duplicateCount} duplicates skipped).`);
+        setAuditResult(null);
+      } else {
+        setImportedBanner('Import was not confirmed. Check the error notice above.');
+      }
     }
-    setAuditResult(null);
+  }
+
+  async function handleRollbackBatch(jobId: string) {
+    if (!isServerRbac || !instituteId) return;
+    try {
+      await tenantApi.rollbackImportJob(instituteId, jobId);
+      setImportedBanner(`Safely rolled back import batch ${jobId}.`);
+      await loadImportState();
+      if (onRefreshWorkspace) await onRefreshWorkspace();
+    } catch (err) {
+      setImportedBanner(err instanceof Error ? err.message : 'Rollback blocked for this batch.');
+    }
   }
 
   return (
     <div className="ey-view space-y-6">
       <div className="ey-page-heading">
         <p className="text-xs text-slate-500">
-          48-Hour Free Leakage Audit · Excel/CSV Deduplication · {instituteName}
+          48-Hour Free Leakage Audit · Column Mapper &amp; Rollback · {instituteName}
         </p>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
-          Data Import & Compliance Readiness
+          Data Import &amp; Onboarding Readiness
         </h1>
       </div>
 
+      {/* Onboarding Progress + Live API Health */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">Guided Institution Onboarding Progress</h2>
+            <p className="text-xs text-slate-500">Live activation readiness tracker for {instituteName}.</p>
+          </div>
+          <div className="flex items-center gap-3">
+            {healthStatus && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                <Server className="w-3 h-3 text-[#0F4C3A]" />
+                API {healthStatus.ok ? 'Online' : 'Degraded'} · AI {healthStatus.aiEnabled ? 'On' : 'Off'} · Webhooks {healthStatus.paymentWebhooksEnabled ? 'On' : 'Off'}
+              </span>
+            )}
+            <span className="text-xs font-mono-num font-semibold text-[#0F4C3A]">
+              {onboardingCompleteCount} / {onboardingSteps.length} Complete
+            </span>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+          {onboardingSteps.map((step) => (
+            <div
+              key={step.label}
+              className={`border rounded-lg p-3 flex items-center gap-2 ${
+                step.done ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-[#F8F9FB] border-slate-200 text-slate-600'
+              }`}
+            >
+              <CheckCircle2 className={`w-4 h-4 shrink-0 ${step.done ? 'text-emerald-700' : 'text-slate-300'}`} />
+              <span className="font-medium">{step.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: CSV Import & Dedupe Audit Engine */}
+        {/* Left: CSV Upload, Column Mapper & Dedupe Engine */}
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <FileSpreadsheet className="w-5 h-5 text-[#0F4C3A]" />
               <div>
-                <h2 className="text-base font-semibold text-slate-900">CSV Import & Leakage Estimator</h2>
-                <p className="text-xs text-slate-500">Paste Google Sheets / ERP CSV export to review duplicates and estimate potential recovery.</p>
+                <h2 className="text-base font-semibold text-slate-900">CSV Import &amp; Leakage Estimator</h2>
+                <p className="text-xs text-slate-500">Upload a CSV file or paste ERP export, map columns, and check duplicates.</p>
               </div>
             </div>
 
@@ -186,11 +438,63 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8F9FB] border border-slate-200 rounded-lg px-3 py-2 text-xs">
+            <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+              <span>Upload `.csv` file (max 1 MB):</span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                aria-label="Upload CSV file"
+                onChange={handleFileUpload}
+                className="text-xs file:mr-2 file:py-1 file:px-2.5 file:rounded file:border file:border-slate-200 file:bg-white file:text-slate-700 hover:file:bg-slate-50"
+              />
+            </label>
+          </div>
+
+          {/* Interactive Column Mapper */}
+          {detectedHeaders.length > 0 && (
+            <div className="border border-slate-200 rounded-lg p-3 space-y-2 bg-[#F8F9FB]">
+              <div className="text-xs font-semibold text-slate-700">Column Mapping ({detectedHeaders.length} detected)</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                {detectedHeaders.map((raw) => (
+                  <label key={raw} className="block bg-white border border-slate-200 rounded p-2">
+                    <span className="block font-mono text-[11px] text-slate-500 truncate" title={raw}>
+                      {raw}
+                    </span>
+                    <select
+                      aria-label={`Map column ${raw}`}
+                      value={columnMap[raw] ?? raw}
+                      onChange={(e) =>
+                        setColumnMap((prev) => ({
+                          ...prev,
+                          [raw]: e.target.value,
+                        }))
+                      }
+                      className="mt-1 w-full border border-slate-200 rounded px-1.5 py-1 text-xs bg-white"
+                    >
+                      {allowedTargets.map((t) => (
+                        <option key={t} value={t}>
+                          {t === '__ignore__' ? 'Ignore column' : t}
+                        </option>
+                      ))}
+                      {!(allowedTargets as readonly string[]).includes(columnMap[raw] ?? raw) && (
+                        <option value={columnMap[raw] ?? raw}>{columnMap[raw] ?? raw} (custom)</option>
+                      )}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           <textarea
             aria-label="CSV input data"
             rows={7}
             value={csvText}
-            onChange={(e) => {setCsvText(e.target.value);setAuditResult(null);}}
+            onChange={(e) => {
+              setCsvText(e.target.value);
+              setAuditResult(null);
+            }}
             className="w-full font-mono-num text-xs px-3.5 py-3 bg-[#F8F9FB] border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C3A]"
           />
 
@@ -201,11 +505,22 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors"
             >
               <Upload className="w-4 h-4" />
-              Run Dedupe & Leakage Audit
+              Apply Mapping &amp; Run Audit
             </button>
             <button
               type="button"
-              onClick={() => {setCsvText(isDemo ? (importType === 'leads' ? SAMPLE_LEADS_CSV : SAMPLE_FEES_CSV) : (importType === 'leads' ? 'student,guardian,phone,course,source,value\n' : 'student,guardian,phone,class,total,paid,due_date\n'));setAuditResult(null);}}
+              onClick={() => {
+                setCsvText(
+                  isDemo
+                    ? importType === 'leads'
+                      ? SAMPLE_LEADS_CSV
+                      : SAMPLE_FEES_CSV
+                    : importType === 'leads'
+                      ? 'student,guardian,phone,course,source,value\n'
+                      : 'student,guardian,phone,class,total,paid,due_date\n',
+                );
+                setAuditResult(null);
+              }}
               className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
             >
               {isDemo ? 'Reset Sample CSV' : 'Clear to CSV headers'}
@@ -230,14 +545,27 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
                   </div>
                 </div>
               </div>
+              {invalidRowsPreview.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
+                  <div className="font-semibold inline-flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {invalidRowsPreview.length} row(s) need correction before import:
+                  </div>
+                  {invalidRowsPreview.slice(0, 5).map((bad) => (
+                    <div key={bad.rowNum}>
+                      Row {bad.rowNum} ({bad.student}): missing/invalid {bad.missing.join(', ')}
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="flex justify-end">
                 <button
                   type="button"
-                  onClick={handleConfirmImport}
-                  disabled={auditResult.importedCount === 0}
+                  onClick={() => void handleConfirmImport()}
+                  disabled={auditResult.importedCount === 0 || invalidRowsPreview.length > 0}
                   className="px-4 py-2 text-xs font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] disabled:opacity-50"
                 >
-                  Confirm & Import {auditResult.importedCount} Record{auditResult.importedCount === 1 ? '' : 's'}
+                  Confirm &amp; Import {auditResult.importedCount} Record{auditResult.importedCount === 1 ? '' : 's'}
                 </button>
               </div>
             </div>
@@ -245,16 +573,52 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
 
           {importedBanner && (
             <div className="flex items-center gap-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg p-3">
-              
               <span>{importedBanner}</span>
+            </div>
+          )}
+
+          {/* Server Import Batch History & Safe Rollback */}
+          {isServerRbac && (
+            <div className="border-t border-slate-200 pt-4 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-700">
+                Server Import History &amp; Safe Rollback ({importJobs.length})
+              </div>
+              {importJobs.length === 0 ? (
+                <p className="text-xs text-slate-500">No committed CSV batches yet for this institute.</p>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-xs">
+                  {importJobs.slice(0, 5).map((job) => (
+                    <div key={job.id} className="p-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-slate-900 uppercase">{job.mode}</span> · {job.importedCount} rows (
+                        {job.duplicateCount} skipped) ·{' '}
+                        <span className={job.status === 'rolled_back' ? 'text-amber-700' : 'text-emerald-700'}>
+                          {job.status}
+                        </span>
+                        <div className="text-[11px] font-mono text-slate-400">{job.id}</div>
+                      </div>
+                      {job.status === 'committed' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRollbackBatch(job.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Rollback Batch
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Right: Trust & Compliance Launch Checklist (Section 6 & 12) */}
+        {/* Right: Trust & Compliance Launch Checklist */}
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Trust & Compliance Checklist</h2>
+            <h2 className="text-base font-semibold text-slate-900">Trust &amp; Compliance Checklist</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Mandatory legal, DPDP, TRAI/DLT, and direct-settlement guardrails before launching outbound campaigns.
             </p>
@@ -277,7 +641,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
             ))}
           </div>
           <div className="pt-2 text-xs text-slate-500 leading-relaxed">
-            <strong>Rule:</strong> Humans stay in the loop for sensitive parent communication. Automate routine reminders; escalate hardship immediately to the Principal.
+            <strong>Note:</strong> Session-local verification checklist only (not persisted as legal sign-off). Humans stay in the loop for sensitive parent communication; escalate hardship immediately to the Principal.
           </div>
         </div>
       </div>

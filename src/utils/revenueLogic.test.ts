@@ -10,6 +10,9 @@ import {
   computeFeeMetrics,
   buildDailyFounderDigest,
   parseAndDedupeCsv,
+  remapCsvColumns,
+  formatReceiptText,
+  buildReceiptsCsv,
   type LeadRecord,
   type FeeAccountRecord,
   type Institute,
@@ -239,4 +242,79 @@ test('parseAndDedupeCsv filters duplicate phone numbers and estimates leakage', 
   assert.equal(res.importedCount, 1);
   assert.equal(res.duplicateCount, 2);
   assert.equal(res.estimatedLeakageValue, 25000);
+});
+
+test('remapCsvColumns maps custom ERP columns safely while skipping ignored headers and blocking duplicates', () => {
+  const erpCsv = [
+    '"Pupil Name","Guardian Name","Mobile No","LegacyId","Program"',
+    '"Aarav, Jr.","Sanjay Verma","+91 98111 22334","ERP-9","JEE Batch"',
+  ].join('\n');
+  const remapped = remapCsvColumns(erpCsv, {
+    'Pupil Name': 'student',
+    'Guardian Name': 'guardian',
+    'Mobile No': 'phone',
+    LegacyId: '__ignore__',
+    Program: 'course',
+  });
+  const parsed = parseAndDedupeCsv(remapped, [], 50000, 'leads');
+  assert.equal(parsed.importedCount, 1);
+  assert.equal(parsed.rows[0].student, 'Aarav, Jr.');
+  assert.equal(parsed.rows[0].phone, '+91 98111 22334');
+  assert.equal(parsed.rows[0].course, 'JEE Batch');
+  assert.equal('legacyid' in parsed.rows[0], false);
+
+  assert.throws(
+    () => remapCsvColumns(erpCsv, { 'Pupil Name': 'student', 'Guardian Name': 'student' }),
+    /same EduYield field/,
+  );
+});
+
+test('formatReceiptText and buildReceiptsCsv preserve verification distinction and neutralize formulas', () => {
+  const acc: FeeAccountRecord = {
+    id: 'fee-1',
+    instituteId: 'inst-1',
+    studentName: '=Rohan',
+    guardianName: 'Rajesh',
+    phone: '9876543210',
+    classBatch: 'Class 10-A',
+    termLabel: 'Annual',
+    totalFee: 40000,
+    concessionAmount: 0,
+    concessionReason: null,
+    concessionApprover: null,
+    paidAmount: 15000,
+    dueDate: '2026-12-20',
+    daysOverdue: 0,
+    paymentMode: 'UPI',
+    reconciliationStatus: 'Pending',
+    autoPayEnrolled: false,
+    holdSensitive: false,
+    holdReason: null,
+    promiseStatus: 'None',
+    promiseDate: null,
+    promiseAmount: null,
+    preferredLanguage: 'Hindi',
+    cadenceStage: 'Manual review',
+    lastOutboundAt: null,
+  };
+  const manualText = formatReceiptText(
+    { id: 'r1', accountId: 'fee-1', amount: 10000, mode: 'UPI', reference: 'UTR1', source: 'manual', createdAt: '2026-12-10T10:00:00Z' },
+    acc,
+    'Apex Academy',
+  );
+  assert.ok(manualText.includes('Manual entry (pending school bank verification)'));
+
+  const gwText = formatReceiptText(
+    { id: 'r2', accountId: 'fee-1', amount: 5000, mode: 'Razorpay Link', reference: 'PAY2', source: 'gateway_webhook', createdAt: '2026-12-10T10:00:00Z' },
+    acc,
+    'Apex Academy',
+  );
+  assert.ok(gwText.includes('Gateway webhook verified'));
+
+  const csv = buildReceiptsCsv(
+    [{ id: 'r1', accountId: 'fee-1', amount: 10000, mode: 'UPI', reference: '+UTR1', source: 'manual', createdAt: '2026-12-10T10:00:00Z' }],
+    [acc],
+  );
+  assert.ok(csv.includes("'=Rohan"));
+  assert.ok(csv.includes("'+UTR1"));
 });

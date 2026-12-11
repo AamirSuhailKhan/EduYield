@@ -6,11 +6,13 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "NODE_ENV=production tsx server.ts",
+    "start": "node scripts/start-production.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
+    "clean": "node -e \"for (const p of ['dist','server.js']) require('fs').rmSync(p,{recursive:true,force:true})\"",
+    "lint": "tsc --noEmit && eslint firestore.rules",
     "test": "node --experimental-strip-types --test src/utils/*.test.ts",
+    "test:browser": "node scripts/e2e-browser-check.mjs",
+    "verify:prod": "node scripts/check-syntax.cjs && node --experimental-strip-types scripts/verify-backup-and-migration.mjs && node scripts/smoke-production-server.mjs",
     "check": "npm run lint && npm test && npm run build"
   },
   "dependencies": {

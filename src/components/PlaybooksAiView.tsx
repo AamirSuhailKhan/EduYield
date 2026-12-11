@@ -1,10 +1,24 @@
-import { requestAi } from '../lib/aiClient';
-import React, { useState } from 'react';
-import { ShieldCheck, Sparkles, Copy, Check, AlertCircle } from 'lucide-react';
+import { parseJsonSafe, requestAi } from '../lib/aiClient';
+import React, { useEffect, useState } from 'react';
+import { ShieldCheck, Sparkles, Copy, Check, AlertCircle, Play } from 'lucide-react';
 import { OFFICIAL_TEMPLATES } from '../data/seedData';
+import { evaluateOutboundDispatch, type DispatchChannel } from '../utils/commsEngine';
+import {
+  defaultWorkflowRulesForInstitute,
+  evaluateWorkflowRules,
+  type WorkflowExecutionRecord,
+  type WorkflowRuleDefinition,
+} from '../utils/workflowEngine';
+import { indiaHour } from '../utils/pilotSafety';
+import { tenantApi } from '../lib/tenantApiClient';
+import type { FeeAccountRecord, LeadRecord } from '../utils/revenueLogic';
 
 interface PlaybooksAiViewProps {
   instituteName: string;
+  instituteId?: string;
+  isServerRbac?: boolean;
+  leads?: LeadRecord[];
+  feeAccounts?: FeeAccountRecord[];
 }
 
 interface ToneCheckResult {
@@ -32,7 +46,13 @@ const FEE_CADENCE = [
   { when: 'T+30 days', channel: 'Principal List', tone: 'Personal', content: 'Human conversation, restructure or concession decision' },
 ];
 
-export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName }) => {
+export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
+  instituteName,
+  instituteId,
+  isServerRbac = false,
+  leads = [],
+  feeAccounts = [],
+}) => {
   // Tone Checker State
   const [toneDraft, setToneDraft] = useState(
     'Your child fee is overdue by 10 days! Pay immediately by 5 PM today or hall ticket will be blocked.',
@@ -41,6 +61,7 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName 
   const [toneResult, setToneResult] = useState<ToneCheckResult | null>(null);
   const [toneLoading, setToneLoading] = useState(false);
   const [toneError, setToneError] = useState<string | null>(null);
+  const [toneDeidentified, setToneDeidentified] = useState(false);
 
   // Reply Drafter State
   const [parentMsg, setParentMsg] = useState(
@@ -51,10 +72,133 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName 
   const [replyResult, setReplyResult] = useState<DraftReplyResult | null>(null);
   const [replyLoading, setReplyLoading] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
+  const [replyDeidentified, setReplyDeidentified] = useState(false);
 
   // Template Filter
   const [tplFilter, setTplFilter] = useState<'all' | 'fees' | 'admissions'>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Pre-Dispatch Comms Policy Simulator State
+  const [simTplId, setSimTplId] = useState<string>(OFFICIAL_TEMPLATES[0]?.id ?? '');
+  const [simChannel, setSimChannel] = useState<DispatchChannel>('WhatsApp');
+  const [simStudent, setSimStudent] = useState('Aarav Sharma');
+  const [simGuardian, setSimGuardian] = useState('Rajesh Sharma');
+  const [simAmount, setSimAmount] = useState('₹15,000');
+  const [simDueDate, setSimDueDate] = useState('2026-12-20');
+  const [simHold, setSimHold] = useState(false);
+  const [simVerifiedMinor, setSimVerifiedMinor] = useState(true);
+  const [simChannelOptIn, setSimChannelOptIn] = useState(true);
+  const [simHour, setSimHour] = useState<number>(indiaHour());
+
+  // Workflow Rules & Dry-Run Engine State
+  const [wfRules, setWfRules] = useState<WorkflowRuleDefinition[]>(() =>
+    defaultWorkflowRulesForInstitute(instituteId || 'demo-inst'),
+  );
+  const [wfExecutions, setWfExecutions] = useState<WorkflowExecutionRecord[]>([]);
+  const [wfNewName, setWfNewName] = useState('');
+  const [wfNewTrigger, setWfNewTrigger] = useState<WorkflowRuleDefinition['trigger']>('fee.promise_missed');
+  const [wfError, setWfError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isServerRbac || !instituteId) {
+      setWfRules(defaultWorkflowRulesForInstitute(instituteId || 'demo-inst'));
+      setWfExecutions([]);
+      return;
+    }
+    void Promise.all([
+      tenantApi.listWorkflowRules(instituteId),
+      tenantApi.listWorkflowExecutions(instituteId),
+    ])
+      .then(([rulesRes, execRes]) => {
+        setWfRules(rulesRes.rules);
+        setWfExecutions(execRes.executions);
+      })
+      .catch(() => {
+        setWfRules(defaultWorkflowRulesForInstitute(instituteId));
+        setWfExecutions([]);
+      });
+  }, [isServerRbac, instituteId]);
+
+  async function handleToggleWorkflowRule(rule: WorkflowRuleDefinition) {
+    setWfError(null);
+    const nextEnabled = !rule.enabled;
+    if (isServerRbac && instituteId) {
+      try {
+        const res = await tenantApi.saveWorkflowRule(instituteId, {
+          ...rule,
+          enabled: nextEnabled,
+        });
+        setWfRules((prev) => prev.map((r) => (r.id === rule.id ? res.rule : r)));
+      } catch (err) {
+        setWfError(err instanceof Error ? err.message : 'Unable to update workflow rule.');
+      }
+      return;
+    }
+    setWfRules((prev) => prev.map((r) => (r.id === rule.id ? { ...r, enabled: nextEnabled } : r)));
+  }
+
+  async function handleRunWorkflowEngine() {
+    setWfError(null);
+    if (isServerRbac && instituteId) {
+      try {
+        const res = await tenantApi.evaluateWorkflows(instituteId, OFFICIAL_TEMPLATES);
+        setWfExecutions(res.executions);
+      } catch (err) {
+        setWfError(err instanceof Error ? err.message : 'Unable to run workflow evaluation.');
+      }
+      return;
+    }
+    const execs = evaluateWorkflowRules({
+      instituteId: instituteId || 'demo-inst',
+      rules: wfRules,
+      leads,
+      feeAccounts,
+      consentsByPhone: new Map(),
+      templates: OFFICIAL_TEMPLATES,
+      existingExecutionKeys: new Set(),
+      dailyChannelCounts: new Map(),
+      providerConfigured: false,
+    });
+    setWfExecutions(execs);
+  }
+
+  async function handleAddWorkflowRule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!wfNewName.trim()) return;
+    setWfError(null);
+    if (isServerRbac && instituteId) {
+      try {
+        const res = await tenantApi.saveWorkflowRule(instituteId, {
+          name: wfNewName.trim(),
+          trigger: wfNewTrigger,
+          channel: 'WhatsApp',
+          actionType: 'create_task',
+          enabled: true,
+        });
+        setWfRules((prev) => [...prev, res.rule]);
+        setWfNewName('');
+      } catch (err) {
+        setWfError(err instanceof Error ? err.message : 'Unable to save workflow rule.');
+      }
+      return;
+    }
+    setWfRules((prev) => [
+      ...prev,
+      {
+        id: `wf-local-${Date.now()}`,
+        instituteId: instituteId || 'demo-inst',
+        name: wfNewName.trim(),
+        trigger: wfNewTrigger,
+        channel: 'WhatsApp',
+        actionType: 'create_task',
+        enabled: true,
+        dryRunOnly: true,
+        cooldownHours: 24,
+        maxRetries: 3,
+      },
+    ]);
+    setWfNewName('');
+  }
 
   async function handleRunToneCheck(e: React.FormEvent) {
     e.preventDefault();
@@ -73,10 +217,10 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName 
           desk: toneDesk,
           instituteName,
         }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Tone check failed.');
-      setToneResult(data);
+      }, toneDeidentified);
+      const data = await parseJsonSafe(res);
+      if (!res.ok) throw new Error(String(data.error || 'Tone check failed.'));
+      setToneResult(data as unknown as ToneCheckResult);
     } catch (err) {
       setToneError(err instanceof Error ? err.message : 'Unable to reach Tone Checker.');
     } finally {
@@ -102,10 +246,10 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName 
           language: replyLang,
           context: instituteName,
         }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Reply drafting failed.');
-      setReplyResult(data);
+      }, replyDeidentified);
+      const data = await parseJsonSafe(res);
+      if (!res.ok) throw new Error(String(data.error || 'Reply drafting failed.'));
+      setReplyResult(data as unknown as DraftReplyResult);
     } catch (err) {
       setReplyError(err instanceof Error ? err.message : 'Unable to draft reply.');
     } finally {
@@ -169,6 +313,16 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName 
               onChange={(e) => setToneDraft(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C3A]/20 focus:border-[#0F4C3A]"
             />
+
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={toneDeidentified}
+                onChange={(e) => setToneDeidentified(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              <span>Confirm draft text contains no personal identifiers (names, phones, emails).</span>
+            </label>
 
             <button
               type="submit"
@@ -291,6 +445,16 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName 
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C3A]/20 focus:border-[#0F4C3A]"
             />
 
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={replyDeidentified}
+                onChange={(e) => setReplyDeidentified(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              <span>Confirm message text contains no personal identifiers (names, phones, emails).</span>
+            </label>
+
             <button
               type="submit"
               disabled={replyLoading}
@@ -338,6 +502,247 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({ instituteName 
             </div>
           )}
         </div>
+      </section>
+
+      {/* Outbound Communication Compliance Gate Simulator */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Pre-Dispatch Communication Policy & Template Gate</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Tests template DLT/BSP approval, guardian opt-in, minor consent, Principal Hold, and IST quiet hours fail-closed (`dispatched: false`).
+            </p>
+          </div>
+          <span className="text-[11px] font-mono px-2.5 py-1 bg-amber-50 text-amber-800 border border-amber-200 rounded-md self-start">
+            Live BSP/DLT Disabled
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <label className="block">
+            Template
+            <select
+              value={simTplId}
+              onChange={(e) => setSimTplId(e.target.value)}
+              className="mt-1 w-full border border-slate-200 rounded-lg p-2 bg-white"
+            >
+              {OFFICIAL_TEMPLATES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.approvalStatus})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            Target Channel
+            <select
+              value={simChannel}
+              onChange={(e) => setSimChannel(e.target.value as DispatchChannel)}
+              className="mt-1 w-full border border-slate-200 rounded-lg p-2 bg-white"
+            >
+              <option value="WhatsApp">WhatsApp</option>
+              <option value="SMS">SMS</option>
+              <option value="Call">Call</option>
+            </select>
+          </label>
+          <label className="block">
+            IST Hour Check ({simHour}:00)
+            <input
+              type="number"
+              min={0}
+              max={23}
+              value={simHour}
+              onChange={(e) => setSimHour(Number(e.target.value))}
+              className="mt-1 w-full border border-slate-200 rounded-lg p-2 font-mono-num"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <input
+            value={simGuardian}
+            onChange={(e) => setSimGuardian(e.target.value)}
+            placeholder="Guardian"
+            className="border border-slate-200 rounded-lg p-2"
+          />
+          <input
+            value={simStudent}
+            onChange={(e) => setSimStudent(e.target.value)}
+            placeholder="Student"
+            className="border border-slate-200 rounded-lg p-2"
+          />
+          <input
+            value={simAmount}
+            onChange={(e) => setSimAmount(e.target.value)}
+            placeholder="Amount"
+            className="border border-slate-200 rounded-lg p-2"
+          />
+          <input
+            value={simDueDate}
+            onChange={(e) => setSimDueDate(e.target.value)}
+            placeholder="DueDate"
+            className="border border-slate-200 rounded-lg p-2"
+          />
+        </div>
+
+        <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" checked={simChannelOptIn} onChange={(e) => setSimChannelOptIn(e.target.checked)} />
+            Channel Opt-In Recorded
+          </label>
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" checked={simVerifiedMinor} onChange={(e) => setSimVerifiedMinor(e.target.checked)} />
+            Guardian Verified for Minor
+          </label>
+          <label className="inline-flex items-center gap-1.5">
+            <input type="checkbox" checked={simHold} onChange={(e) => setSimHold(e.target.checked)} />
+            Principal Hold Active
+          </label>
+        </div>
+
+        {(() => {
+          const tpl = OFFICIAL_TEMPLATES.find((t) => t.id === simTplId) ?? OFFICIAL_TEMPLATES[0];
+          if (!tpl) return null;
+          const res = evaluateOutboundDispatch({
+            template: tpl,
+            channel: simChannel,
+            variables: {
+              Guardian: simGuardian,
+              Student: simStudent,
+              Amount: simAmount,
+              DueDate: simDueDate,
+              Course: 'Target Batch',
+              Institute: instituteName,
+              Slot: '11:00 AM',
+              Link: 'Verified institution pay page',
+            },
+            holdSensitive: simHold,
+            consent: {
+              whatsappOptIn: simChannelOptIn,
+              smsOptIn: simChannelOptIn,
+              voiceOptIn: simChannelOptIn,
+              guardianVerifiedForMinor: simVerifiedMinor,
+              optOutChannels: [],
+            },
+            localHour: simHour,
+            outboundCountTodayOnChannel: 0,
+            providerConfigured: false,
+          });
+          return (
+            <div className="bg-[#F8F9FB] border border-slate-200 rounded-lg p-3.5 space-y-2 text-xs">
+              <div className="font-semibold text-slate-900">
+                Policy Passed: {res.policyPassed ? 'Yes' : 'Blocked'} · Dispatched: {String(res.dispatched)}
+              </div>
+              {res.renderedBody && <p className="text-slate-700 italic">&ldquo;{res.renderedBody}&rdquo;</p>}
+              <ul className="list-disc pl-4 text-red-700 space-y-0.5">
+                {res.reasons.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </div>
+          );
+        })()}
+      </section>
+
+      {/* Workflow Automation Rules & Dry-Run Evaluator */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Workflow Automation Engine (Idempotent Dry-Run)</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Configurable SLA, fee due, promise-missed, and dispute triggers with daily idempotency keys.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRunWorkflowEngine()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] self-start"
+          >
+            <Play className="w-3.5 h-3.5" />
+            Evaluate All Triggers
+          </button>
+        </div>
+
+        {wfError && <p className="text-xs text-red-700">{wfError}</p>}
+
+        <form onSubmit={(e) => void handleAddWorkflowRule(e)} className="flex flex-col sm:flex-row gap-2 text-xs">
+          <input
+            type="text"
+            value={wfNewName}
+            onChange={(e) => setWfNewName(e.target.value)}
+            placeholder="New workflow rule name..."
+            className="flex-1 border border-slate-200 rounded-lg px-3 py-2"
+          />
+          <select
+            value={wfNewTrigger}
+            onChange={(e) => setWfNewTrigger(e.target.value as WorkflowRuleDefinition['trigger'])}
+            className="border border-slate-200 rounded-lg px-3 py-2 bg-white"
+          >
+            <option value="lead.created">lead.created</option>
+            <option value="lead.sla_breached">lead.sla_breached</option>
+            <option value="fee.due_approaching">fee.due_approaching</option>
+            <option value="fee.overdue">fee.overdue</option>
+            <option value="fee.promise_missed">fee.promise_missed</option>
+            <option value="fee.dispute_opened">fee.dispute_opened</option>
+          </select>
+          <button
+            type="submit"
+            className="px-3.5 py-2 text-xs font-medium border border-slate-200 rounded-lg bg-slate-50 hover:bg-slate-100"
+          >
+            Add Rule
+          </button>
+        </form>
+
+        <div className="space-y-1.5 text-xs">
+          {wfRules.map((rule) => (
+            <div key={rule.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 border border-slate-200 rounded-lg">
+              <div>
+                <strong className="text-slate-900">{rule.name}</strong>
+                <span className="text-slate-500 ml-2">
+                  [{rule.trigger}] → {rule.actionType} ({rule.channel})
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2 py-0.5 rounded border ${
+                    rule.enabled
+                      ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                      : 'text-slate-600 bg-slate-100 border-slate-200'
+                  }`}
+                >
+                  {rule.enabled ? 'Active (Dry-Run)' : 'Paused'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleWorkflowRule(rule)}
+                  className="px-2.5 py-1 text-[11px] font-medium border border-slate-200 rounded bg-white hover:bg-slate-50"
+                >
+                  {rule.enabled ? 'Pause Rule' : 'Resume Rule'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {wfExecutions.length > 0 && (
+          <div className="border-t border-slate-200 pt-3 space-y-1.5 max-h-56 overflow-y-auto text-xs">
+            <div className="font-semibold text-slate-800">Evaluation Results ({wfExecutions.length})</div>
+            {wfExecutions.map((ex) => (
+              <div key={ex.idempotencyKey} className="p-2.5 rounded-lg bg-[#F8F9FB] border border-slate-200">
+                <div className="flex justify-between font-medium">
+                  <span>
+                    {ex.studentName} · {ex.trigger}
+                  </span>
+                  <span className="font-mono text-[11px]">{ex.status}</span>
+                </div>
+                <div className="text-slate-600 mt-0.5">{ex.recommendedAction}</div>
+                {ex.reasons.length > 0 && (
+                  <div className="text-amber-800 mt-0.5">{ex.reasons.join(' | ')}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Pre-Approved Multilingual Templates */}

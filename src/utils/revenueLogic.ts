@@ -51,6 +51,7 @@ export interface Institute {
 export interface LeadRecord {
   id: string;
   instituteId: string;
+  branchId?: string;
   studentName: string;
   guardianName: string;
   phone: string;
@@ -74,6 +75,7 @@ export interface LeadRecord {
 export interface FeeAccountRecord {
   id: string;
   instituteId: string;
+  branchId?: string;
   studentName: string;
   guardianName: string;
   phone: string;
@@ -419,6 +421,96 @@ export function buildDailyFounderDigest(
   return `${institute.name} — Daily Revenue Desk Digest\n1) ${line1}\n2) ${line2}\n3) ${line3}`;
 }
 
+function parseRawCsvRows(csvText: string): string[][] {
+  if (csvText.length > 1_000_000) throw new Error('CSV exceeds 1 MB. Split into smaller files.');
+  const parsed: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  let closed = false;
+  const input = csvText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const pushField = () => {
+    row.push(field.trim());
+    field = '';
+    closed = false;
+  };
+  const pushRow = () => {
+    pushField();
+    if (row.some(Boolean)) parsed.push(row);
+    row = [];
+  };
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i];
+    if (quoted) {
+      if (c === '"' && input[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') {
+        quoted = false;
+        closed = true;
+      } else {
+        field += c;
+      }
+    } else if (c === ',') {
+      pushField();
+    } else if (c === '\n' || c === '\r') {
+      pushRow();
+    } else if (c === '"' && !field && !closed) {
+      quoted = true;
+    } else if (closed && /\s/.test(c)) {
+      continue;
+    } else if (c === '"' || closed) {
+      throw new Error('Malformed CSV quote.');
+    } else {
+      field += c;
+    }
+  }
+  if (quoted) throw new Error('Unclosed CSV quote.');
+  if (field || row.length || closed) pushRow();
+  return parsed;
+}
+
+function serializeCsvCellRaw(value: string): string {
+  if (/[",\n\r]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+/**
+ * Applies interactive column mappings to arbitrary CRM/ERP CSV headers, skipping
+ * unmapped/ignored columns and preserving quoted commas/newlines.
+ */
+export function remapCsvColumns(csvText: string, mapping: Record<string, string>): string {
+  const parsed = parseRawCsvRows(csvText);
+  if (parsed.length === 0) return csvText;
+  const rawHeaders = parsed[0];
+  const keptIndices: number[] = [];
+  const nextHeaders: string[] = [];
+  for (let i = 0; i < rawHeaders.length; i++) {
+    const raw = rawHeaders[i];
+    const target = (mapping[raw] ?? raw).trim().toLowerCase().replace(/\s+/g, '_');
+    if (!target || target === '__ignore__') continue;
+    keptIndices.push(i);
+    nextHeaders.push(target);
+  }
+  if (nextHeaders.length === 0) {
+    throw new Error('At least one CSV column must be mapped before analyzing.');
+  }
+  if (new Set(nextHeaders).size !== nextHeaders.length) {
+    throw new Error('Two CSV columns cannot map to the same EduYield field.');
+  }
+  const lines = [nextHeaders.map(serializeCsvCellRaw).join(',')];
+  for (let r = 1; r < parsed.length; r++) {
+    const row = parsed[r];
+    if (row.length !== rawHeaders.length) {
+      throw new Error(`CSV row ${r + 1} has the wrong number of columns.`);
+    }
+    lines.push(keptIndices.map((idx) => serializeCsvCellRaw(row[idx] ?? '')).join(','));
+  }
+  return lines.join('\n');
+}
+
 /**
  * Parses CSV text for Leads or Fee Ledgers, deduplicating by normalized phone number.
  */
@@ -428,28 +520,8 @@ export function parseAndDedupeCsv(
   avgValuePerRecord: number,
   mode: 'leads' | 'fees' = 'leads',
 ): CsvImportAuditResult {
-  if (csvText.length > 1_000_000) throw new Error('CSV exceeds 1 MB. Split into smaller files.');
-  const parsed: string[][] = [];
-  let row: string[] = [], field = '', quoted = false, closed = false;
-  const input = csvText.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  const pushField = () => {row.push(field.trim()); field=''; closed=false;};
-  const pushRow = () => {pushField(); if(row.some(Boolean)) parsed.push(row); row=[];};
-  for (let i=0;i<input.length;i++) {
-    const c=input[i];
-    if (quoted) {
-      if(c==='"' && input[i+1]==='"'){field+='"';i++;}
-      else if(c==='"'){quoted=false;closed=true;}
-      else field+=c;
-    } else if(c===',') pushField();
-    else if(c==='\n'||c==='\r') pushRow();
-    else if(c==='"' && !field && !closed) quoted=true;
-    else if(closed && /\s/.test(c)) continue;
-    else if(c==='"'||closed) throw new Error('Malformed CSV quote.');
-    else field+=c;
-  }
-  if(quoted) throw new Error('Unclosed CSV quote.');
-  if(field || row.length || closed) pushRow();
-  if(parsed.length<2) return {importedCount:0,duplicateCount:0,estimatedLeakageValue:0,rows:[]};
+  const parsed = parseRawCsvRows(csvText);
+  if (parsed.length < 2) return { importedCount: 0, duplicateCount: 0, estimatedLeakageValue: 0, rows: [] };
   const headers=parsed[0].map(h=>h.toLowerCase());
   if(headers.some(h=>!h || ['__proto__','constructor','prototype'].includes(h)) || new Set(headers).size!==headers.length) throw new Error('Invalid or duplicate CSV column names.');
   if(!headers.includes('phone')) throw new Error('CSV requires a phone column.');
@@ -479,4 +551,114 @@ export function parseAndDedupeCsv(
 // Same guardian can have multiple students and multiple fee demands.
 export function feeImportKey(phone: string, student: string, classBatch: string, dueDate: string): string {
   return JSON.stringify([phone.replace(/\D/g,'').slice(-10), (student||'').trim().toLowerCase(), (classBatch||'').trim().toLowerCase(), dueDate||'']);
+}
+
+/**
+ * Neutralizes CSV/spreadsheet formula injection (=, +, -, @, tab, CR) and quotes safely.
+ */
+export function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const formulaSafe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(formulaSafe)) {
+    return `"${formulaSafe.replace(/"/g, '""')}"`;
+  }
+  return formulaSafe;
+}
+
+export function buildLeadsCsv(leads: LeadRecord[]): string {
+  const header = ['id', 'student', 'guardian', 'phone', 'course', 'source', 'stage', 'temperature', 'value', 'assigned_to', 'demo_slot', 'lost_reason', 'created_at'];
+  const rows = leads.map((l) => [
+    l.id,
+    l.studentName,
+    l.guardianName,
+    l.phone,
+    l.courseInterest,
+    l.source,
+    l.stage,
+    l.temperature,
+    l.feeValue,
+    l.assignedTo,
+    l.demoSlot ?? '',
+    l.lostReason ?? '',
+    l.createdAt,
+  ]);
+  return [header, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+}
+
+export function buildFeesCsv(accounts: FeeAccountRecord[]): string {
+  const header = ['id', 'student', 'guardian', 'phone', 'class', 'term', 'total', 'concession', 'paid', 'due', 'due_date', 'days_overdue', 'reconciliation_status', 'hold_sensitive', 'promise_status', 'promise_date'];
+  const rows = accounts.map((a) => [
+    a.id,
+    a.studentName,
+    a.guardianName,
+    a.phone,
+    a.classBatch,
+    a.termLabel,
+    a.totalFee,
+    a.concessionAmount,
+    a.paidAmount,
+    computeFeeDue(a),
+    a.dueDate,
+    a.daysOverdue,
+    a.reconciliationStatus,
+    a.holdSensitive ? 'Yes' : 'No',
+    a.promiseStatus,
+    a.promiseDate ?? '',
+  ]);
+  return [header, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+}
+
+export interface PrintableReceiptInput {
+  id: string;
+  accountId: string;
+  amount: number;
+  mode: string;
+  reference: string;
+  source?: string;
+  createdAt: string;
+}
+
+/** Formats an immutable text payment receipt shared between Accountant & Parent portals. */
+export function formatReceiptText(
+  receipt: PrintableReceiptInput,
+  account: Pick<FeeAccountRecord, 'studentName' | 'classBatch' | 'guardianName'> | undefined,
+  instituteName: string,
+): string {
+  const isManual = !receipt.source || receipt.source === 'manual';
+  return [
+    'EDUYIELD FEE RECEIPT RECORD',
+    `Institute: ${instituteName}`,
+    `Student: ${account ? `${account.studentName} (${account.classBatch})` : receipt.accountId}`,
+    `Guardian: ${account ? account.guardianName : 'Authorized Guardian'}`,
+    `Receipt ID: ${receipt.id}`,
+    `Reference: ${receipt.reference}`,
+    `Mode: ${receipt.mode}`,
+    `Amount Recorded: ${formatINR(receipt.amount)}`,
+    `Verification Status: ${isManual ? 'Manual entry (pending school bank verification)' : 'Gateway webhook verified'}`,
+    `Date: ${new Date(receipt.createdAt).toLocaleString('en-IN')}`,
+  ].join('\n');
+}
+
+/** Builds a formula-injection-safe CSV reconciliation sheet for fee receipts. */
+export function buildReceiptsCsv(
+  receipts: PrintableReceiptInput[],
+  accounts: FeeAccountRecord[],
+): string {
+  const header = ['receipt_id', 'student', 'class', 'guardian', 'reference', 'mode', 'source', 'amount_inr', 'created_at'];
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const rows = receipts.map((r) => {
+    const acc = byId.get(r.accountId);
+    return [
+      r.id,
+      acc?.studentName ?? r.accountId,
+      acc?.classBatch ?? '',
+      acc?.guardianName ?? '',
+      r.reference,
+      r.mode,
+      r.source ?? 'manual',
+      r.amount,
+      r.createdAt,
+    ];
+  });
+  return [header, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
 }

@@ -1,6 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, RefreshCw, PhoneCall, CalendarCheck, CheckCircle2, X } from 'lucide-react';
 import {
+  Plus,
+  Search,
+  RefreshCw,
+  PhoneCall,
+  CalendarCheck,
+  CheckCircle2,
+  X,
+  Download,
+  UserCheck,
+  XCircle,
+  IndianRupee,
+  LayoutGrid,
+  List,
+  Users,
+} from 'lucide-react';
+import {
+  buildLeadsCsv,
   evaluateLeadSla,
   formatINR,
   type DecisionMaker,
@@ -13,11 +29,20 @@ interface AdmissionsDeskViewProps {
   instituteId: string;
   instituteName: string;
   defaultFeeValue: number;
+  branches?: Array<{ id: string; name: string }>;
   leads: LeadRecord[];
-  onAddLead: (lead: Omit<LeadRecord, 'id' | 'createdAt'>) => void;
-  onAdvanceLeadStage: (leadId: string, nextStage: LeadStage, note: string, demoSlot?: string) => void;
+  onAddLead: (lead: Omit<LeadRecord, 'id' | 'createdAt'>) => Promise<boolean>;
+  onAdvanceLeadStage: (
+    leadId: string,
+    nextStage: LeadStage,
+    note: string,
+    demoSlot?: string,
+    lostReason?: string,
+  ) => Promise<boolean>;
   onSelectLead: (lead: LeadRecord) => void;
   onTriggerReactivation: (count: number) => void;
+  onConvertToFeeAccount?: (lead: LeadRecord) => void;
+  onBulkAssign?: (leadIds: string[], assigneeName: string) => Promise<boolean>;
 }
 
 const STAGE_FILTERS: Array<'All' | LeadStage> = [
@@ -25,6 +50,7 @@ const STAGE_FILTERS: Array<'All' | LeadStage> = [
   'New',
   'Contacted',
   'Demo Booked',
+  'Demo Attended',
   'Fee Discussion',
   'Admitted',
   'Nurture',
@@ -40,20 +66,51 @@ const SOURCES: LeadSource[] = [
   'Scholarship Test',
 ];
 
+const LOST_REASONS = [
+  'Fees / Budget mismatch',
+  'Location / Distance',
+  'Joined another institute',
+  'Batch timing clash',
+  'Unresponsive after attempts',
+  'Deferred to next session',
+];
+
 export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   instituteId,
   instituteName,
   defaultFeeValue,
+  branches = [],
   leads,
   onAddLead,
   onAdvanceLeadStage,
   onSelectLead,
   onTriggerReactivation,
+  onConvertToFeeAccount,
+  onBulkAssign,
 }) => {
   const [stageFilter, setStageFilter] = useState<'All' | LeadStage>('All');
+  const [branchFilter, setBranchFilter] = useState<string>('All');
+  const [sourceFilter, setSourceFilter] = useState<string>('All');
+  const [breachedOnly, setBreachedOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
+  const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
+  const [bulkAssignee, setBulkAssignee] = useState('');
   const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
   const [reactivationBanner, setReactivationBanner] = useState<string | null>(null);
+
+  // Demo Booking Modal state (replaces window.prompt)
+  const [demoTarget, setDemoTarget] = useState<LeadRecord | null>(null);
+  const [demoSlotInput, setDemoSlotInput] = useState('');
+  const [demoNote, setDemoNote] = useState('');
+  const [demoError, setDemoError] = useState<string | null>(null);
+
+  // Lost / Nurture Modal state
+  const [closeTarget, setCloseTarget] = useState<LeadRecord | null>(null);
+  const [closeStage, setCloseStage] = useState<'Lost' | 'Nurture'>('Lost');
+  const [lostReason, setLostReason] = useState(LOST_REASONS[0]);
+  const [closeNote, setCloseNote] = useState('');
+  const [closeError, setCloseError] = useState<string | null>(null);
 
   // Add Lead form state
   const [studentName, setStudentName] = useState('');
@@ -64,6 +121,8 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   const [campaign, setCampaign] = useState('Admissions Campaign 2027');
   const [decisionMaker, setDecisionMaker] = useState<DecisionMaker>('Parent');
   const [preferredLanguage, setPreferredLanguage] = useState<'English' | 'Hindi' | 'Hinglish'>('Hindi');
+  const [assignedTo, setAssignedTo] = useState('Owner');
+  const [branchIdInput, setBranchIdInput] = useState<string>(branches[0]?.id ?? '');
   const [feeValue, setFeeValue] = useState(String(defaultFeeValue || 55000));
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -71,6 +130,9 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
     const q = search.trim().toLowerCase();
     return leads.filter((l) => {
       if (stageFilter !== 'All' && l.stage !== stageFilter) return false;
+      if (branchFilter !== 'All' && l.branchId !== branchFilter) return false;
+      if (sourceFilter !== 'All' && l.source !== sourceFilter) return false;
+      if (breachedOnly && evaluateLeadSla(l).status !== 'Breached') return false;
       if (!q) return true;
       return (
         l.studentName.toLowerCase().includes(q) ||
@@ -80,7 +142,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
         l.source.toLowerCase().includes(q)
       );
     });
-  }, [leads, stageFilter, search]);
+  }, [leads, stageFilter, branchFilter, sourceFilter, breachedOnly, search]);
 
   const nurtureCount = useMemo(
     () => leads.filter((l) => l.stage === 'Nurture' || l.stage === 'Lost').length,
@@ -92,7 +154,34 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
     [leads],
   );
 
-  function handleCreateSubmit(e: React.FormEvent) {
+  const sourceBreakdown = useMemo(() => {
+    const map = new Map<string, { total: number; admitted: number }>();
+    for (const lead of leads) {
+      const prev = map.get(lead.source) ?? { total: 0, admitted: 0 };
+      prev.total += 1;
+      if (lead.stage === 'Admitted') prev.admitted += 1;
+      map.set(lead.source, prev);
+    }
+    return Array.from(map.entries()).map(([name, stats]) => ({ name, ...stats }));
+  }, [leads]);
+
+  function toggleLeadSelect(leadId: string) {
+    setSelectedLeadIds((prev) =>
+      prev.includes(leadId) ? prev.filter((id) => id !== leadId) : [...prev, leadId],
+    );
+  }
+
+  async function handleBulkAssignSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onBulkAssign || selectedLeadIds.length === 0 || !bulkAssignee.trim()) return;
+    const ok = await onBulkAssign(selectedLeadIds, bulkAssignee.trim());
+    if (ok) {
+      setSelectedLeadIds([]);
+      setBulkAssignee('');
+    }
+  }
+
+  async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault();
     const cleanedStudent = studentName.trim();
     const cleanedGuardian = guardianName.trim();
@@ -109,8 +198,10 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       return;
     }
 
-    onAddLead({
+    const chosenBranch = branchIdInput || branches[0]?.id || '';
+    const ok = await onAddLead({
       instituteId,
+      ...(chosenBranch ? { branchId: chosenBranch } : {}),
       studentName: cleanedStudent,
       guardianName: cleanedGuardian,
       phone: cleanedPhone,
@@ -120,7 +211,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       stage: 'New',
       temperature: 'Hot',
       decisionMaker,
-      assignedTo: 'Priya Nair',
+      assignedTo: assignedTo.trim().slice(0, 80) || 'Owner',
       firstContactedAt: null,
       responseMinutes: null,
       demoSlot: null,
@@ -130,12 +221,73 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       lastNote: `Manual follow-up requested in ${preferredLanguage}. No message sent.`,
     });
 
-    setStudentName('');
-    setGuardianName('');
-    setPhone('');
-    setCourseInterest('');
-    setFormError(null);
-    setShowAddModal(false);
+    if (ok) {
+      setStudentName('');
+      setGuardianName('');
+      setPhone('');
+      setCourseInterest('');
+      setFormError(null);
+      setShowAddModal(false);
+    }
+  }
+
+  async function submitDemoBooking(e: React.FormEvent) {
+    e.preventDefault();
+    if (!demoTarget) return;
+    const slot = demoSlotInput.trim().slice(0, 80);
+    if (!slot) {
+      setDemoError('Enter the confirmed demo date and time (e.g. 2026-12-15 11:00 IST).');
+      return;
+    }
+    const ok = await onAdvanceLeadStage(
+      demoTarget.id,
+      'Demo Booked',
+      demoNote.trim() || 'Operator recorded a demo appointment; no automated reminder sent.',
+      slot,
+    );
+    if (ok) {
+      setDemoTarget(null);
+      setDemoSlotInput('');
+      setDemoNote('');
+      setDemoError(null);
+    }
+  }
+
+  async function submitCloseLead(e: React.FormEvent) {
+    e.preventDefault();
+    if (!closeTarget) return;
+    if (closeStage === 'Lost' && !lostReason.trim()) {
+      setCloseError('Select or enter a lost-lead reason.');
+      return;
+    }
+    const note =
+      closeNote.trim() ||
+      (closeStage === 'Lost'
+        ? `Marked Lost (${lostReason}).`
+        : 'Moved to Nurture follow-up pool.');
+    const ok = await onAdvanceLeadStage(
+      closeTarget.id,
+      closeStage,
+      note,
+      undefined,
+      closeStage === 'Lost' ? lostReason.trim().slice(0, 120) : undefined,
+    );
+    if (ok) {
+      setCloseTarget(null);
+      setCloseNote('');
+      setCloseError(null);
+    }
+  }
+
+  function handleExportCsv() {
+    const csv = buildLeadsCsv(filteredLeads);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${instituteId}-leads-export.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
   function handleReactivate() {
@@ -160,6 +312,15 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={handleExportCsv}
+            disabled={filteredLeads.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+          <button
+            type="button"
             onClick={handleReactivate}
             disabled={nurtureCount === 0}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
@@ -182,11 +343,31 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
         </div>
       </div>
 
-      <div className="ey-mini-stats">{[{label:'Total enquiries',value:leads.length},{label:'New leads',value:leads.filter(l=>l.stage==='New').length},{label:'Demo booked',value:leads.filter(l=>l.stage==='Demo Booked').length},{label:'Admitted',value:leads.filter(l=>l.stage==='Admitted').length}].map((m,i)=><div key={m.label}><span className={`ey-mini-dot dot-${i}`}/><span>{m.label}</span><strong>{m.value}</strong></div>)}</div>
+      <div className="ey-mini-stats">
+        {[
+          { label: 'Total enquiries', value: leads.length },
+          { label: 'New leads', value: leads.filter((l) => l.stage === 'New').length },
+          {
+            label: 'Demos booked/done',
+            value: leads.filter((l) => l.stage === 'Demo Booked' || l.stage === 'Demo Attended').length,
+          },
+          { label: 'Admitted', value: leads.filter((l) => l.stage === 'Admitted').length },
+        ].map((m, i) => (
+          <div key={m.label}>
+            <span className={`ey-mini-dot dot-${i}`} />
+            <span>{m.label}</span>
+            <strong>{m.value}</strong>
+          </div>
+        ))}
+      </div>
+
       {breachedCount > 0 && (
         <div className="flex items-center justify-between gap-4 bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-800">
           <span>
-            <strong className="font-semibold">{breachedCount} uncontacted lead{breachedCount > 1 ? 's' : ''}</strong> exceeded the 5-minute SLA window. Log Call #1 immediately to prevent ad-spend leakage.
+            <strong className="font-semibold">
+              {breachedCount} uncontacted lead{breachedCount > 1 ? 's' : ''}
+            </strong>{' '}
+            exceeded the 5-minute SLA window. Log Call #1 immediately to prevent ad-spend leakage.
           </span>
           <button
             type="button"
@@ -214,7 +395,11 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
 
       {/* Filter & Search Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto" role="tablist" aria-label="Filter leads by stage">
+        <div
+          className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto"
+          role="tablist"
+          aria-label="Filter leads by stage"
+        >
           {STAGE_FILTERS.map((stage) => (
             <button
               key={stage}
@@ -246,12 +431,207 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
         </div>
       </div>
 
-      {/* High-Density Leads Table */}
+      {/* View Toggle, Source Attribution & Bulk Assign */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg mr-2">
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              aria-pressed={viewMode === 'table'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium ${
+                viewMode === 'table' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              Table
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('kanban')}
+              aria-pressed={viewMode === 'kanban'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium ${
+                viewMode === 'kanban' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              Kanban
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBreachedOnly((v) => !v)}
+            aria-pressed={breachedOnly}
+            className={`px-2.5 py-1 rounded-md border font-medium ${
+              breachedOnly
+                ? 'bg-red-50 border-red-300 text-red-800'
+                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            &gt;5m SLA Breached
+          </button>
+          {branches.length > 0 && (
+            <select
+              aria-label="Filter leads by branch"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className="px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700"
+            >
+              <option value="All">All Branches</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+          )}
+          {sourceBreakdown.map((src) => {
+            const active = sourceFilter === src.name;
+            return (
+              <button
+                key={src.name}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSourceFilter((prev) => (prev === src.name ? 'All' : src.name))}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors ${
+                  active
+                    ? 'bg-[#0F4C3A] text-white border-[#0F4C3A]'
+                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                <strong className={active ? 'text-white' : 'text-slate-800'}>{src.name}:</strong>
+                <span className="font-mono-num">
+                  {src.total} ({src.admitted} adm)
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {onBulkAssign && selectedLeadIds.length > 0 && (
+          <form onSubmit={handleBulkAssignSubmit} className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F4C3A]">
+              <Users className="w-3.5 h-3.5" />
+              {selectedLeadIds.length} selected
+            </span>
+            <input
+              type="text"
+              required
+              maxLength={60}
+              value={bulkAssignee}
+              onChange={(e) => setBulkAssignee(e.target.value)}
+              placeholder="Assign to counsellor..."
+              aria-label="Bulk assign counsellor name"
+              className="px-2.5 py-1 text-xs border border-slate-200 rounded-md"
+            />
+            <button
+              type="submit"
+              className="px-2.5 py-1 text-xs font-medium text-white bg-[#0F4C3A] rounded-md hover:bg-[#0B3B2D]"
+            >
+              Assign
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Kanban Board View */}
+      {viewMode === 'kanban' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          {STAGE_FILTERS.filter((s): s is LeadStage => s !== 'All').map((stageCol) => {
+            const items = filteredLeads.filter((l) => l.stage === stageCol);
+            return (
+              <div key={stageCol} className="bg-white border border-slate-200 rounded-xl flex flex-col max-h-[520px]">
+                <div className="px-3.5 py-2.5 border-b border-slate-200 bg-[#F8F9FB] flex items-center justify-between text-xs font-semibold text-slate-800">
+                  <span>{stageCol}</span>
+                  <span className="font-mono-num px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700">
+                    {items.length}
+                  </span>
+                </div>
+                <div className="p-2.5 space-y-2.5 overflow-y-auto">
+                  {items.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-4 text-center">No leads in {stageCol}</p>
+                  ) : (
+                    items.map((lead) => (
+                      <div
+                        key={lead.id}
+                        className="border border-slate-200 rounded-lg p-3 space-y-1.5 bg-white hover:border-[#0F4C3A]/40 transition-colors"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectLead(lead)}
+                            className="text-xs font-semibold text-slate-900 hover:text-[#0F4C3A] text-left"
+                          >
+                            {lead.studentName}
+                          </button>
+                          <span className="text-[11px] font-mono-num text-slate-600">{formatINR(lead.feeValue)}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {lead.courseInterest} · {lead.assignedTo}
+                        </div>
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {lead.stage === 'New' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onAdvanceLeadStage(lead.id, 'Contacted', 'First contact logged from Kanban.')
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium bg-[#0F4C3A] text-white rounded"
+                            >
+                              Log Call
+                            </button>
+                          )}
+                          {(lead.stage === 'Contacted' || lead.stage === 'Nurture') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDemoTarget(lead);
+                                setDemoSlotInput(lead.demoSlot || '');
+                                setDemoNote('');
+                                setDemoError(null);
+                              }}
+                              className="px-2 py-0.5 text-[11px] font-medium border border-slate-200 rounded"
+                            >
+                              Book Demo
+                            </button>
+                          )}
+                          {lead.stage === 'Demo Booked' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onAdvanceLeadStage(lead.id, 'Demo Attended', 'Demo attended.')
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium border border-slate-200 rounded"
+                            >
+                              Attended
+                            </button>
+                          )}
+                          {lead.stage === 'Demo Attended' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onAdvanceLeadStage(lead.id, 'Fee Discussion', 'Moved to Fee Discussion.')
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium border border-slate-200 rounded"
+                            >
+                              Fee Discuss
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+      /* High-Density Leads Table */
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="ey-data-table w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-[#F8F9FB] text-xs font-medium text-slate-500">
+                {onBulkAssign && <th className="py-3 px-3 w-8" aria-label="Select" />}
                 <th className="py-3 px-4">Student & Guardian</th>
                 <th className="py-3 px-4">Course & Attribution</th>
                 <th className="py-3 px-4">5-Min SLA</th>
@@ -277,24 +657,45 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                       : sla.status === 'Warning'
                         ? 'text-amber-700 font-semibold'
                         : 'text-emerald-700 font-medium';
+                  const isTerminal = lead.stage === 'Admitted' || lead.stage === 'Lost';
+                  const isChecked = selectedLeadIds.includes(lead.id);
 
                   return (
-                    <tr
-                      key={lead.id}
-                      className="hover:bg-slate-50/80 transition-colors"
-                    >
+                    <tr key={lead.id} className="hover:bg-slate-50/80 transition-colors">
+                      {onBulkAssign && (
+                        <td className="py-3.5 px-3 align-top">
+                          <input
+                            type="checkbox"
+                            disabled={isTerminal}
+                            checked={isChecked}
+                            onChange={() => toggleLeadSelect(lead.id)}
+                            aria-label={`Select ${lead.studentName} for assignment`}
+                            className="mt-1 rounded border-slate-300"
+                          />
+                        </td>
+                      )}
                       <td className="py-3.5 px-4 align-top">
                         <button
                           type="button"
                           onClick={() => onSelectLead(lead)}
                           className="ey-person text-left group"
                         >
-                          <span className="ey-avatar" aria-hidden="true">{lead.studentName.split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase()}</span><div><div className="font-semibold text-slate-900 group-hover:text-[#0F4C3A] transition-colors">
-                            {lead.studentName}
+                          <span className="ey-avatar" aria-hidden="true">
+                            {lead.studentName
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((n) => n[0])
+                              .join('')
+                              .toUpperCase()}
+                          </span>
+                          <div>
+                            <div className="font-semibold text-slate-900 group-hover:text-[#0F4C3A] transition-colors">
+                              {lead.studentName}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              {lead.guardianName} · <span className="font-mono-num">{lead.phone}</span>
+                            </div>
                           </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {lead.guardianName} · <span className="font-mono-num">{lead.phone}</span>
-                          </div></div>
                         </button>
                       </td>
                       <td className="py-3.5 px-4 align-top">
@@ -308,11 +709,25 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                         <div className="text-xs text-slate-500 mt-0.5">{lead.assignedTo}</div>
                       </td>
                       <td className="py-3.5 px-4 align-top">
-                        <div className={`ey-stage-pill ${lead.stage==='Admitted'?'is-good':lead.stage==='Lost'?'is-muted':lead.stage==='New'?'is-new':'is-progress'}`}>
+                        <div
+                          className={`ey-stage-pill ${
+                            lead.stage === 'Admitted'
+                              ? 'is-good'
+                              : lead.stage === 'Lost'
+                                ? 'is-muted'
+                                : lead.stage === 'New'
+                                  ? 'is-new'
+                                  : 'is-progress'
+                          }`}
+                        >
                           {lead.stage} · {lead.temperature}
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5 max-w-xs truncate">
-                          {lead.demoSlot ? `Demo: ${lead.demoSlot}` : lead.lastNote}
+                          {lead.lostReason
+                            ? `Lost: ${lead.lostReason}`
+                            : lead.demoSlot
+                              ? `Demo: ${lead.demoSlot}`
+                              : lead.lastNote}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 align-top text-right font-mono-num font-medium text-slate-900 whitespace-nowrap">
@@ -324,10 +739,10 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                onAdvanceLeadStage(
+                                void onAdvanceLeadStage(
                                   lead.id,
                                   'Contacted',
-                                  'Owner reported first contact.',
+                                  'Operator reported first contact.',
                                 )
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#0F4C3A] rounded-md hover:bg-[#0B3B2D] transition-colors"
@@ -339,27 +754,93 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                           {(lead.stage === 'Contacted' || lead.stage === 'Nurture') && (
                             <button
                               type="button"
-                              onClick={() => {const slot=window.prompt('Enter the confirmed demo date and time (IST, e.g. 2026-12-15 11:00).'); if(slot?.trim()) onAdvanceLeadStage(lead.id,'Demo Booked','Owner recorded a demo appointment; no reminder sent.',slot.trim().slice(0,80));}}
+                              onClick={() => {
+                                setDemoTarget(lead);
+                                setDemoSlotInput(lead.demoSlot || '');
+                                setDemoNote('');
+                                setDemoError(null);
+                              }}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors"
                             >
                               <CalendarCheck className="w-3.5 h-3.5" />
                               Book Demo
                             </button>
                           )}
-                          {(lead.stage === 'Demo Booked' || lead.stage === 'Demo Attended' || lead.stage === 'Fee Discussion') && (
+                          {lead.stage === 'Demo Booked' && (
                             <button
                               type="button"
                               onClick={() =>
-                                onAdvanceLeadStage(
+                                void onAdvanceLeadStage(
+                                  lead.id,
+                                  'Demo Attended',
+                                  'Demo / campus tour attendance confirmed.',
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              Attended
+                            </button>
+                          )}
+                          {lead.stage === 'Demo Attended' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onAdvanceLeadStage(
+                                  lead.id,
+                                  'Fee Discussion',
+                                  'Moved to fee structure & instalment discussion.',
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors"
+                            >
+                              <IndianRupee className="w-3.5 h-3.5" />
+                              Fee Discuss
+                            </button>
+                          )}
+                          {(lead.stage === 'Demo Booked' ||
+                            lead.stage === 'Demo Attended' ||
+                            lead.stage === 'Fee Discussion') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onAdvanceLeadStage(
                                   lead.id,
                                   'Admitted',
-                                  'Owner marked admission; create a fee ledger record separately if required.',
+                                  'Admission confirmed; create fee ledger record in Fee Desk if not already linked.',
                                 )
                               }
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Admit
+                            </button>
+                          )}
+                          {lead.stage === 'Admitted' && onConvertToFeeAccount && (
+                            <button
+                              type="button"
+                              onClick={() => onConvertToFeeAccount(lead)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 transition-colors"
+                            >
+                              <IndianRupee className="w-3.5 h-3.5" />
+                              Create Fee Ledger
+                            </button>
+                          )}
+                          {!isTerminal && (
+                            <button
+                              type="button"
+                              aria-label={`Mark lost or nurture for ${lead.studentName}`}
+                              onClick={() => {
+                                setCloseTarget(lead);
+                                setCloseStage('Lost');
+                                setLostReason(LOST_REASONS[0]);
+                                setCloseNote('');
+                                setCloseError(null);
+                              }}
+                              className="p-1.5 text-slate-500 hover:text-red-700 rounded-md hover:bg-red-50 transition-colors"
+                              title="Close / Nurture lead"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
                             </button>
                           )}
                           <button
@@ -379,6 +860,179 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
           </table>
         </div>
       </div>
+      )}
+
+      {/* Book Demo Modal */}
+      {demoTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="book-demo-title"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 id="book-demo-title" className="text-base font-semibold text-slate-900">
+                Schedule Demo / Visit — {demoTarget.studentName}
+              </h2>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setDemoTarget(null)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {demoError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {demoError}
+              </div>
+            )}
+            <form onSubmit={submitDemoBooking} className="space-y-4">
+              <div>
+                <label htmlFor="demo-slot-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Confirmed Slot (IST)
+                </label>
+                <input
+                  id="demo-slot-input"
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={demoSlotInput}
+                  onChange={(e) => setDemoSlotInput(e.target.value)}
+                  placeholder="e.g. 2026-12-15 11:00 AM (Main Campus)"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="demo-note-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Booking Note (no automated reminder sent)
+                </label>
+                <input
+                  id="demo-note-input"
+                  type="text"
+                  maxLength={240}
+                  value={demoNote}
+                  onChange={(e) => setDemoNote(e.target.value)}
+                  placeholder="Optional counsellor note"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDemoTarget(null)}
+                  className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D]"
+                >
+                  Confirm Slot
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Lost / Nurture Modal */}
+      {closeTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="close-lead-title"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 id="close-lead-title" className="text-base font-semibold text-slate-900">
+                Update Lead Outcome — {closeTarget.studentName}
+              </h2>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setCloseTarget(null)}
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {closeError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {closeError}
+              </div>
+            )}
+            <form onSubmit={submitCloseLead} className="space-y-4">
+              <div>
+                <label htmlFor="close-stage-select" className="block text-xs font-medium text-slate-700 mb-1">
+                  Outcome Stage
+                </label>
+                <select
+                  id="close-stage-select"
+                  value={closeStage}
+                  onChange={(e) => setCloseStage(e.target.value as 'Lost' | 'Nurture')}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                >
+                  <option value="Lost">Lost (closed — record reason)</option>
+                  <option value="Nurture">Nurture (future batch reactivation)</option>
+                </select>
+              </div>
+              {closeStage === 'Lost' && (
+                <div>
+                  <label htmlFor="lost-reason-select" className="block text-xs font-medium text-slate-700 mb-1">
+                    Lost-Lead Reason
+                  </label>
+                  <select
+                    id="lost-reason-select"
+                    value={lostReason}
+                    onChange={(e) => setLostReason(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                  >
+                    {LOST_REASONS.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label htmlFor="close-note-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Audit Note
+                </label>
+                <input
+                  id="close-note-input"
+                  type="text"
+                  maxLength={240}
+                  value={closeNote}
+                  onChange={(e) => setCloseNote(e.target.value)}
+                  placeholder="Summary of parent/student conversation"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCloseTarget(null)}
+                  className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D]"
+                >
+                  Save Outcome
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Add Lead Modal */}
       {showAddModal && (
@@ -518,7 +1172,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label htmlFor="lead-campaign" className="block text-xs font-medium text-slate-700 mb-1">
                     Campaign Tag
@@ -528,6 +1182,19 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                     type="text"
                     value={campaign}
                     onChange={(e) => setCampaign(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C3A]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="lead-assignee" className="block text-xs font-medium text-slate-700 mb-1">
+                    Assignee
+                  </label>
+                  <input
+                    id="lead-assignee"
+                    type="text"
+                    maxLength={80}
+                    value={assignedTo}
+                    onChange={(e) => setAssignedTo(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C3A]"
                   />
                 </div>
@@ -545,6 +1212,25 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                   />
                 </div>
               </div>
+              {branches.length > 0 && (
+                <div>
+                  <label htmlFor="lead-branch" className="block text-xs font-medium text-slate-700 mb-1">
+                    Branch
+                  </label>
+                  <select
+                    id="lead-branch"
+                    value={branchIdInput || branches[0]?.id || ''}
+                    onChange={(e) => setBranchIdInput(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C3A]"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button

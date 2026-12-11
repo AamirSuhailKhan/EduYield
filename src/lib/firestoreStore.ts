@@ -42,12 +42,24 @@ export async function syncUserProfile(params: {
   });
 }
 
+export interface PaymentReceipt {
+  id: string;
+  instituteId: string;
+  accountId: string;
+  amount: number;
+  mode: FeeAccountRecord['paymentMode'];
+  reference: string;
+  source: 'manual' | 'gateway';
+  createdAt: string;
+}
+
 export interface WorkspaceSnapshot {
   institutes: Institute[];
   leads: LeadRecord[];
   feeAccounts: FeeAccountRecord[];
   tasks: OperatorTask[];
   interactions: TimelineInteraction[];
+  payments: PaymentReceipt[];
 }
 
 export async function fetchWorkspaceData(uid: string): Promise<WorkspaceSnapshot> {
@@ -181,7 +193,30 @@ export async function fetchWorkspaceData(uid: string): Promise<WorkspaceSnapshot
     };
   });
 
-  return { institutes, leads, feeAccounts, tasks, interactions };
+  const paymentSnaps = await Promise.all(
+    institutes.map((inst) =>
+      getDocsFromServer(collection(db, 'institutes', inst.id, 'payments')).catch((e) =>
+        handleFirestoreError(e, OperationType.LIST, `institutes/${inst.id}/payments`),
+      ),
+    ),
+  );
+  const payments: PaymentReceipt[] = paymentSnaps.flatMap((snap) =>
+    snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        instituteId: String(data.instituteId ?? ''),
+        accountId: String(data.accountId ?? ''),
+        amount: Number(data.amount ?? 0),
+        mode: (data.mode ?? 'UPI') as FeeAccountRecord['paymentMode'],
+        reference: String(data.reference ?? ''),
+        source: data.source === 'gateway' ? 'gateway' : 'manual',
+        createdAt: toIso(data.createdAt),
+      };
+    }),
+  );
+
+  return { institutes, leads, feeAccounts, tasks, interactions, payments };
 }
 
 export type CollectionName = 'institutes' | 'leads' | 'feeAccounts' | 'tasks' | 'interactions';

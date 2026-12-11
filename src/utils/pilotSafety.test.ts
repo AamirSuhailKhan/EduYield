@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { asPaise, computePaymentPatch, firstCallTask, indiaDate, indiaHour, overdueDays, validateFee } from './pilotSafety.ts';
-import { canContactParent, computeFeeDue, evaluateLeadSla, parseAndDedupeCsv, type FeeAccountRecord, type LeadRecord } from './revenueLogic.ts';
+import { asPaise, computeConcessionPatch, computePaymentPatch, firstCallTask, indiaDate, indiaHour, overdueDays, validateFee } from './pilotSafety.ts';
+import { buildFeesCsv, buildLeadsCsv, canContactParent, computeFeeDue, escapeCsvCell, evaluateLeadSla, parseAndDedupeCsv, type FeeAccountRecord, type LeadRecord } from './revenueLogic.ts';
 const account = {totalFee:100.30, concessionAmount:10.10,paidAmount:20.10,holdSensitive:false,daysOverdue:7,cadenceStage:'Manual review',promiseStatus:'Active',phone:'9876543210',dueDate:'2026-12-01'} as FeeAccountRecord;
 test('money: exact paise and no overpayment or negative payment',()=>{
   assert.equal(asPaise(0.29),29); assert.equal(computeFeeDue(account),70.10);
@@ -32,4 +32,25 @@ test('a fully paid CSV does not fabricate recoverable value',()=>{const result=p
 test('fee import does not silently discard siblings or separate due dates',()=>{
  const result=parseAndDedupeCsv('student,phone,class,due_date,due\nA,9876543210,8,2026-12-01,100\nB,9876543210,9,2026-12-01,100\nA,9876543210,8,2027-01-01,100\nA,9876543210,8,2026-12-01,100',[],0,'fees');
  assert.equal(result.importedCount,3);assert.equal(result.duplicateCount,1);assert.equal(result.estimatedLeakageValue,300);
+});
+
+test('concession calculation enforces paise balance bounds, approver metadata, and hold preservation',()=>{
+  assert.throws(()=>computeConcessionPatch(account, 10, '', 'Principal'));
+  assert.throws(()=>computeConcessionPatch(account, 90, 'Exceeds unpaid', 'Principal'));
+  const settled = computeConcessionPatch(account, 80.20, 'Merit Waiver', 'Principal');
+  assert.equal(settled.concessionAmount, 80.20);
+  assert.equal(settled.cadenceStage, 'Settled');
+  const held = computeConcessionPatch({...account, holdSensitive: true}, 80.20, 'Hardship Waiver', 'Principal');
+  assert.equal(held.cadenceStage, 'Hold');
+});
+
+test('CSV export neutralizes spreadsheet formula injection and escapes commas/quotes',()=>{
+  assert.equal(escapeCsvCell('=CMD|"/C calc"!A0'), '"\'=CMD|""/C calc""!A0"');
+  assert.equal(escapeCsvCell('+91 9876543210'), "'+91 9876543210");
+  assert.equal(escapeCsvCell('@SUM(A1:A2)'), "'@SUM(A1:A2)");
+  const leadCsv = buildLeadsCsv([{id:'l1',instituteId:'i1',studentName:'=Evil',guardianName:'Parent, A',phone:'+91 9876543210',courseInterest:'NEET',source:'Meta Ads',campaign:'C1',stage:'New',temperature:'Hot',decisionMaker:'Parent',assignedTo:'Owner',createdAt:'2026-12-10T00:00:00Z',firstContactedAt:null,responseMinutes:null,demoSlot:null,feeValue:50000,lostReason:null,preferredLanguage:'Hindi',lastNote:'ok'}]);
+  assert.ok(leadCsv.includes("'=Evil"));
+  assert.ok(leadCsv.includes('"Parent, A"'));
+  const feeCsv = buildFeesCsv([{...account,id:'f1',instituteId:'i1',studentName:'Student',guardianName:'Guardian',classBatch:'10-A',termLabel:'T1',concessionReason:null,concessionApprover:null,paymentMode:'UPI',reconciliationStatus:'Pending',autoPayEnrolled:false,holdReason:null,promiseDate:null,promiseAmount:null,preferredLanguage:'Hindi',lastOutboundAt:null}]);
+  assert.ok(feeCsv.includes('70.1'));
 });

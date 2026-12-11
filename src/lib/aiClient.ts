@@ -1,9 +1,28 @@
 import { auth } from './firebase';
-// Explicit review is mandatory even when the server is configured.
-export async function requestAi(path: string, options: RequestInit) {
+
+// Explicit operator de-identification confirmation is mandatory before calling AI.
+export async function requestAi(path: string, options: RequestInit, confirmedDeidentified = false) {
   if (!auth.currentUser) throw new Error('AI is unavailable in demo mode.');
-  if (!window.confirm('Confirm the input contains no names, phone numbers, student details, or other personal information. Continue only with de-identified text.')) throw new Error('AI request cancelled.');
+  if (!confirmedDeidentified) {
+    throw new Error('Confirm that the input contains no student or parent personal data before requesting AI.');
+  }
   const token = await auth.currentUser.getIdToken();
   const body = JSON.parse(String(options.body || '{}'));
-  return fetch(path, {...options, headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({...body,deidentified:true}),signal:AbortSignal.timeout(30000)});
+  const res = await fetch(path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ ...body, deidentified: true }),
+    signal: AbortSignal.timeout(30000),
+  });
+  return res;
+}
+
+export async function parseJsonSafe(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new Error(`Server returned a non-JSON response (${res.status}).`);
+  }
 }

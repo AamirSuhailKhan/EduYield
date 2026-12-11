@@ -13,3 +13,7 @@ jobs:
       - run: bun run lint
       - run: bun run test
       - run: bun run build
+      - run: node scripts/check-syntax.cjs
+      - run: node --experimental-strip-types scripts/verify-backup-and-migration.mjs
+      - run: node scripts/smoke-production-server.mjs
+      - run: node scripts/e2e-browser-check.mjs

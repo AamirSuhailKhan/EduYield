@@ -47,3 +47,34 @@ export function feeReviewTask(account: FeeAccountRecord, now = new Date()): Oper
   if (!account.holdSensitive && account.dueDate > nextWeek && !(account.promiseStatus==='Active' && account.promiseDate && account.promiseDate<=today)) return null;
   return {id:`review-${account.id}-${today}`,instituteId:account.instituteId,desk:'fees',entityId:account.id,contactName:account.guardianName,studentName:account.studentName,phone:account.phone,channel:'Principal Review',title:account.holdSensitive?'Sensitive case: authorized review only':`Fee ledger review (${overdue} days overdue)`,assignee:'Owner',dueAt:new Date(Date.parse(today+'T00:00:00+05:30')+21*3600000).toISOString(),slaMinutes:720,elapsedMinutes:0,status:'Pending',priority:account.holdSensitive?'Urgent':'Normal',outcome:null,notes:'Review ledger and permission. No message or payment request is sent by this task.',preferredLanguage:account.preferredLanguage};
 }
+
+/**
+ * Computes a validated concession/scholarship update using integer paise math.
+ * Prevents concessions that exceed (totalFee - paidAmount) and enforces approver metadata.
+ */
+export function computeConcessionPatch(
+  account: Pick<FeeAccountRecord, 'totalFee' | 'paidAmount' | 'holdSensitive' | 'cadenceStage'>,
+  concessionAmount: number,
+  reason: string,
+  approver: string,
+) {
+  const totalPaise = asPaise(account.totalFee);
+  const paidPaise = asPaise(account.paidAmount);
+  const concessionPaise = asPaise(concessionAmount);
+  const cleanReason = reason.trim().slice(0, 160);
+  const cleanApprover = approver.trim().slice(0, 80);
+
+  if (concessionPaise > 0 && (!cleanReason || !cleanApprover)) {
+    throw new Error('Concession reason and approver name are required.');
+  }
+  if (concessionPaise + paidPaise > totalPaise) {
+    throw new Error('Concession plus already paid amount cannot exceed total fee.');
+  }
+  const remainingPaise = totalPaise - concessionPaise - paidPaise;
+  return {
+    concessionAmount: concessionPaise / 100,
+    concessionReason: concessionPaise > 0 ? cleanReason : null,
+    concessionApprover: concessionPaise > 0 ? cleanApprover : null,
+    cadenceStage: account.holdSensitive ? 'Hold' : remainingPaise === 0 ? 'Settled' : account.cadenceStage,
+  };
+}

@@ -356,7 +356,11 @@ service cloud.firestore {
           ]) ||
           // Action: Approve Concession / Waiver
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'concessionAmount', 'concessionReason', 'concessionApprover', 'updatedAt'
+            'concessionAmount', 'concessionReason', 'concessionApprover', 'cadenceStage', 'updatedAt'
+          ]) ||
+          // Action: Manual Reconciliation Status Review (cannot alter paidAmount or receipts)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reconciliationStatus', 'updatedAt'
           ])
         );
       allow delete: if false;

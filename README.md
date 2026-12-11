@@ -1,38 +1,58 @@
-# EduYield / Seatly — manual pilot hardening candidate
+# EduYield — Revenue Operations Platform & Managed Desk (Hardened Pilot Candidate)
 
-Updated source based on the uploaded Seatly React + Firebase project and EduYield build playbook. This is **not certified public-production ready**. Existing frontend retained, real workspaces are owner-only, and provider-dependent features are explicitly disabled rather than simulated. The demo is local and must never contain real student data.
+**Positioning:** *EduYield — The Revenue Operations Partner for Educational Institutions.*  
+Combines a unified workspace for **Admissions Lead Recovery** and **Fee Collection & Recovery** with human-led operator workflows and strict financial/privacy guardrails.
 
-## Run locally
+> **Release Status:** **NOT READY FOR PUBLIC PRODUCTION.** This is an owner-only controlled manual pilot candidate. Demo mode uses synthetic sample data only. Automated messaging (WhatsApp/SMS/telephony) and live payment gateway reconciliation are explicitly disabled until P0 engineering, financial, privacy/legal, operational, and commercial release gates pass (see [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md)).
 
-Requirements: Node 22.16+ (or newer compatible version), Bun for the original dependency lock, internet access to the package registry. No dependency versions were changed; package compatibility and registry availability must be verified in CI.
+---
 
+## Local Setup & Verification
+
+Requirements: **Node.js 22/24+** (or **Bun** matching `bun.lock`).
+
+### Option A: Bun (matches CI `.github/workflows/verify.yml`)
 ```sh
 bun install --frozen-lockfile
-bun run test
 bun run lint
+bun run test
 bun run build
 bun run dev
 ```
 
-Open `http://localhost:3000` (marketing page), `/welcome` (same marketing page), or `/workspace` (sample workspace). `GET /api/health` is process liveness only. `bun run start` uses the production bundle after build on Linux/macOS; Windows users can use `bun --env-file=.env run start` in WSL or set `NODE_ENV=production` and run `bunx tsx server.ts` in PowerShell. Set `PORT` if necessary. Never place server secrets in VITE_ variables. No credentials are necessary for demo mode.
+### Option B: npm (Windows / Node)
+Note: `recharts@3.11.3` requires peer `react-is@19.3.1` (present in `bun.lock`). Install with `--legacy-peer-deps` and `--no-save` for `react-is` to preserve `package.json` compatibility with `bun.lock`:
+```sh
+npm install --legacy-peer-deps
+npm install react-is@19.3.1 --no-save --legacy-peer-deps
+npm run check
+node scripts/check-syntax.cjs
+node --experimental-strip-types scripts/verify-backup-and-migration.mjs
+node scripts/smoke-production-server.mjs
+npm run dev
+```
 
-## Connect a private test workspace
+### URLs
+- Landing page & public legal/demo deep links: `http://localhost:3000/` (`/welcome`, `/privacy`, `/terms`, `/security`, `/demo`)
+- Sample workspace (demo mode, unsaved): `http://localhost:3000/workspace`
+- API health check: `http://localhost:3000/api/health`
+- Container build: multi-stage non-root `Dockerfile` with `/api/health` `HEALTHCHECK`
 
-1. Create a Firebase project under your authorized organization; do not reuse the embedded AI Studio project configuration from the original archive. Enable Google authentication, configure authorized origins, and create a Firestore database in an appropriate region. Use a dedicated non-production project first.
-2. Copy `.env.example` to `.env`. Fill Firebase public config values. `VITE_FIRESTORE_DATABASE_ID` defaults to `(default)`. Build again after changes; Vite values are build-time browser config. Do not copy real student/parent records into this project until security and privacy gates pass.
-3. Install Firebase CLI independently, authenticate with appropriate authorization, and run `firebase deploy --only firestore:rules,firestore:indexes --project YOUR_TEST_PROJECT` for the default DB. Named DB deployment needs an explicitly targeted configuration; verify the console before use. The included firebase.json targets default DB. Never deploy against an existing production database without backup, rule review, and a staging test.
-4. Sign in with a verified Google account; create a clean institute. Import structured CSV; fee import requires `student,guardian,phone,class,total,paid,due_date` (optional `due,days_overdue` for analysis). Leads require `student,guardian,phone,course,source,value`. Maximum 100 records per submission. Review records and existing duplicates before confirming. Amounts are rupees with up to two decimals. Imported balances are manually reported, not independently verified.
-5. Manual payment requires actual reference; recorded in a transaction with immutable receipt. Payment links/QR, AutoPay and bank reconciliation are not available. Use the school's separately verified payment process. Task queue can generate daily manual fee reviews; no external message or call is sent.
-6. `ENABLE_AI=false` must remain until approved processor arrangements and security/privacy checks are complete. If testing with de-identified synthetic text, configure `GEMINI_API_KEY` and a supported `GEMINI_MODEL`. The original model name was removed. Do not provide PII. AI output is draft-only.
+---
 
-## Testing
-
-`bun run test` or `node --experimental-strip-types --test src/utils/*.test.ts` runs dependency-free logic tests. `bun run lint` runs dependency-aware TypeScript checking. `bun run build` produces the Vite bundle. GitHub workflow `.github/workflows/verify.yml` is included but has not been run here.
-
-For local Firebase security smoke: after installing Firebase CLI and Java, run:
-
+## Security & Configuration Notes
+- Copy `.env.example` to `.env` only when connecting a dedicated non-production Firebase test project. Never place secrets in `VITE_*` variables.
+- `ENABLE_AI=false` and `ENABLE_PAYMENT_WEBHOOKS=false` remain off by default until legal DPAs, merchant KYC, and backend persistence are verified.
+- Firebase security smoke check (requires Firebase CLI + Java):
 ```sh
 firebase emulators:exec --only auth,firestore --project demo-eduyield "node scripts/emulator-smoke.mjs"
 ```
 
-The smoke script uses local emulators only; it has not been executed in the packaging environment. See `docs/LAUNCH_AUDIT.md` for verified work, blockers, architecture decision and detailed release gates. The original PDF and generated blueprint are preserved in `docs/` and are not served as public assets.
+---
+
+## Documentation Index
+- **Audit & Readiness:** [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md) · [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md) · [`docs/RESEARCH_IMPLEMENTATION_MATRIX.md`](docs/RESEARCH_IMPLEMENTATION_MATRIX.md) · [`docs/PROGRESS.md`](docs/PROGRESS.md)
+- **Product & Engineering:** [`docs/PRODUCT_REQUIREMENTS.md`](docs/PRODUCT_REQUIREMENTS.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md) · [`docs/API_DOCUMENTATION.md`](docs/API_DOCUMENTATION.md) · [`docs/PERMISSION_MATRIX.md`](docs/PERMISSION_MATRIX.md)
+- **Security, Privacy & Finance:** [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/PRIVACY_AND_COMPLIANCE.md`](docs/PRIVACY_AND_COMPLIANCE.md) · [`docs/PAYMENT_RECONCILIATION.md`](docs/PAYMENT_RECONCILIATION.md) · [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md)
+- **Operations & DevOps:** [`docs/TESTING.md`](docs/TESTING.md) · [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) · [`docs/BACKUP_AND_RESTORE.md`](docs/BACKUP_AND_RESTORE.md) · [`docs/INCIDENT_RESPONSE.md`](docs/INCIDENT_RESPONSE.md) · [`docs/OPERATIONS_SOP.md`](docs/OPERATIONS_SOP.md) · [`docs/CUSTOMER_ONBOARDING.md`](docs/CUSTOMER_ONBOARDING.md)
+- **Commercial & Roadmap:** [`docs/GO_TO_MARKET.md`](docs/GO_TO_MARKET.md) · [`docs/PILOT_TEMPLATES.md`](docs/PILOT_TEMPLATES.md) · [`docs/BUSINESS_MODEL.md`](docs/BUSINESS_MODEL.md) · [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md)

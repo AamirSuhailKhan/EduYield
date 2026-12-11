@@ -1,5 +1,5 @@
 import { indiaDate, indiaHour } from '../utils/pilotSafety';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   ShieldAlert,
@@ -8,27 +8,80 @@ import {
   QrCode,
   X,
   Plus,
+  Download,
+  Receipt,
+  BadgePercent,
+  CheckSquare,
+  RotateCcw,
 } from 'lucide-react';
 import {
+  buildFeesCsv,
+  buildReceiptsCsv,
   canContactParent,
   classifyAgeingBucket,
   computeFeeDue,
   computeFeeMetrics,
   formatINR,
+  formatReceiptText,
   type AgeingBucket,
   type FeeAccountRecord,
   type PaymentMode,
+  type ReconciliationStatus,
 } from '../utils/revenueLogic';
+import type { PaymentReceipt } from '../lib/firestoreStore';
+import type { ParentSupportRequest } from '../utils/tenantEngine';
+import { allocatePaidToInstallments, buildInstallmentSchedule } from '../utils/installmentEngine';
+
+export interface FeeLeadPrefill {
+  studentName: string;
+  guardianName: string;
+  phone: string;
+  classBatch: string;
+  totalFee: number;
+  preferredLanguage: 'English' | 'Hindi' | 'Hinglish';
+  branchId?: string;
+}
 
 interface FeeDeskViewProps {
   instituteId: string;
   instituteName: string;
+  branches?: Array<{ id: string; name: string }>;
   accounts: FeeAccountRecord[];
-  onRecordPayment: (accountId: string, amount: number, mode: PaymentMode, reference: string) => void;
-  onLogPromise: (accountId: string, amount: number, promiseDate: string) => void;
-  onToggleHold: (accountId: string, nextHold: boolean, reason: string) => void;
-  onAddAccount: (acc: Omit<FeeAccountRecord, 'id'>) => void;
+  payments: PaymentReceipt[];
+  prefillLead?: FeeLeadPrefill | null;
+  onClearPrefill?: () => void;
+  onRecordPayment: (
+    accountId: string,
+    amount: number,
+    mode: PaymentMode,
+    reference: string,
+  ) => Promise<boolean>;
+  onLogPromise: (accountId: string, amount: number, promiseDate: string) => Promise<boolean>;
+  onToggleHold: (accountId: string, nextHold: boolean, reason: string) => Promise<boolean>;
+  onAddAccount: (acc: Omit<FeeAccountRecord, 'id'>) => Promise<boolean>;
+  onApplyConcession: (
+    accountId: string,
+    concessionAmount: number,
+    reason: string,
+    approver: string,
+  ) => Promise<boolean>;
+  onUpdateReconciliation: (
+    accountId: string,
+    nextStatus: ReconciliationStatus,
+    note: string,
+  ) => Promise<boolean>;
   onSelectAccount: (acc: FeeAccountRecord) => void;
+  onRecordRefund?: (
+    accountId: string,
+    amount: number,
+    reason: string,
+    reference: string,
+    approvedBy: string,
+  ) => Promise<boolean>;
+  parentRequests?: ParentSupportRequest[];
+  onResolveParentRequest?: (requestId: string, resolutionNote: string) => Promise<boolean>;
+  onSaveInstallmentPlan?: (accountId: string, count: number, startDate: string) => Promise<boolean>;
+  onInitiatePaymentIntent?: (accountId: string, amount: number) => Promise<string | null>;
 }
 
 const AGEING_ORDER: AgeingBucket[] = ['Current', '1-15 Days', '16-30 Days', '31-60 Days', '60+ Days'];
@@ -36,16 +89,38 @@ const AGEING_ORDER: AgeingBucket[] = ['Current', '1-15 Days', '16-30 Days', '31-
 export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   instituteId,
   instituteName,
+  branches = [],
   accounts,
+  payments,
+  prefillLead,
+  onClearPrefill,
   onRecordPayment,
   onLogPromise,
   onToggleHold,
   onAddAccount,
+  onApplyConcession,
+  onUpdateReconciliation,
   onSelectAccount,
+  onRecordRefund,
+  parentRequests = [],
+  onResolveParentRequest,
+  onSaveInstallmentPlan,
+  onInitiatePaymentIntent,
 }) => {
   const [bucketFilter, setBucketFilter] = useState<'All' | AgeingBucket>('All');
+  const [initiatedIntentInfo, setInitiatedIntentInfo] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'All' | 'Overdue' | 'Promise' | 'Mismatch' | 'Hold'>('All');
+  const [branchFilter, setBranchFilter] = useState<string>('All');
   const [search, setSearch] = useState('');
+
+  // Refund & Guardian Request Resolution State
+  const [refundTarget, setRefundTarget] = useState<FeeAccountRecord | null>(null);
+  const [refundAmount, setRefundAmount] = useState('');
+  const [refundReason, setRefundReason] = useState('');
+  const [refundRef, setRefundRef] = useState('');
+  const [refundApprover, setRefundApprover] = useState('Finance Manager / Owner');
+  const [refundError, setRefundError] = useState<string | null>(null);
+  const [resolveNotes, setResolveNotes] = useState<Record<string, string>>({});
 
   // Action Modals
   const [paymentTarget, setPaymentTarget] = useState<FeeAccountRecord | null>(null);
@@ -59,7 +134,24 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   const [ptpDate, setPtpDate] = useState(indiaDate());
   const [ptpError, setPtpError] = useState<string | null>(null);
 
+  const [concessionTarget, setConcessionTarget] = useState<FeeAccountRecord | null>(null);
+  const [concAmount, setConcAmount] = useState('');
+  const [concReason, setConcReason] = useState('');
+  const [concApprover, setConcApprover] = useState('Principal / Owner');
+  const [concError, setConcError] = useState<string | null>(null);
+
+  const [reconcileTarget, setReconcileTarget] = useState<FeeAccountRecord | null>(null);
+  const [reconStatus, setReconStatus] = useState<ReconciliationStatus>('Matched');
+  const [reconNote, setReconNote] = useState('');
+  const [reconError, setReconError] = useState<string | null>(null);
+
+  const [holdTarget, setHoldTarget] = useState<FeeAccountRecord | null>(null);
+  const [holdReasonInput, setHoldReasonInput] = useState('');
+  const [holdError, setHoldError] = useState<string | null>(null);
+
+  const [showReceiptsModal, setShowReceiptsModal] = useState(false);
   const [qrTarget, setQrTarget] = useState<FeeAccountRecord | null>(null);
+  const [installmentCount, setInstallmentCount] = useState(3);
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [newStudent, setNewStudent] = useState('');
@@ -67,9 +159,27 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   const [newPhone, setNewPhone] = useState('');
   const [newBatch, setNewBatch] = useState('');
   const [newTotalFee, setNewTotalFee] = useState('');
-  const [newDueDate,setNewDueDate] = useState(indiaDate());
+  const [newDueDate, setNewDueDate] = useState(indiaDate());
   const [newPaid, setNewPaid] = useState('0');
+  const [newLang, setNewLang] = useState<'English' | 'Hindi' | 'Hinglish'>('Hindi');
+  const [newBranchId, setNewBranchId] = useState<string>(branches[0]?.id ?? '');
   const [addError, setAddError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!prefillLead) return;
+    setNewStudent(prefillLead.studentName);
+    setNewGuardian(prefillLead.guardianName);
+    setNewPhone(prefillLead.phone);
+    setNewBatch(prefillLead.classBatch);
+    setNewTotalFee(String(prefillLead.totalFee || ''));
+    setNewPaid('0');
+    setNewDueDate(indiaDate());
+    setNewLang(prefillLead.preferredLanguage);
+    setNewBranchId(prefillLead.branchId ?? branches[0]?.id ?? '');
+    setAddError(null);
+    setShowAddModal(true);
+    onClearPrefill?.();
+  }, [prefillLead, onClearPrefill, branches]);
 
   const metrics = useMemo(() => computeFeeMetrics(accounts), [accounts]);
 
@@ -81,6 +191,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
     return accounts.filter((acc) => {
       const due = computeFeeDue(acc);
       const bucket = classifyAgeingBucket(acc.daysOverdue, due);
+      if (branchFilter !== 'All' && acc.branchId !== branchFilter) return false;
       if (bucketFilter !== 'All' && bucket !== bucketFilter) return false;
       if (statusFilter === 'Overdue' && !(due > 0 && acc.daysOverdue > 0)) return false;
       if (statusFilter === 'Promise' && !['Active', 'Missed'].includes(acc.promiseStatus)) return false;
@@ -94,7 +205,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
         acc.phone.toLowerCase().includes(q)
       );
     });
-  }, [accounts, bucketFilter, statusFilter, search]);
+  }, [accounts, branchFilter, bucketFilter, statusFilter, search]);
 
   function openPaymentModal(acc: FeeAccountRecord) {
     setPaymentTarget(acc);
@@ -104,7 +215,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
     setPayError(null);
   }
 
-  function submitPayment(e: React.FormEvent) {
+  async function submitPayment(e: React.FormEvent) {
     e.preventDefault();
     if (!paymentTarget) return;
     const due = computeFeeDue(paymentTarget);
@@ -113,9 +224,13 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       setPayError(`Enter a valid payment amount between ₹1 and ${formatINR(due)}.`);
       return;
     }
-    if (!payRef.trim()) {setPayError('Enter the actual payment reference.');return;}
-    onRecordPayment(paymentTarget.id, amt, payMode, payRef.trim());
-    setPaymentTarget(null);
+    if (!payRef.trim()) {
+      setPayError('Enter the actual payment reference.');
+      return;
+    }
+    const ok = await onRecordPayment(paymentTarget.id, amt, payMode, payRef.trim());
+    if (ok) setPaymentTarget(null);
+    else setPayError('Payment could not be saved. Verify reference is unique and try again.');
   }
 
   function openPromiseModal(acc: FeeAccountRecord) {
@@ -125,19 +240,121 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
     setPtpError(null);
   }
 
-  function submitPromise(e: React.FormEvent) {
+  async function submitPromise(e: React.FormEvent) {
     e.preventDefault();
     if (!promiseTarget) return;
     const amt = Number(ptpAmount);
-    if (!Number.isFinite(amt) || amt <= 0 || !ptpDate) {
-      setPtpError('Enter a valid promised amount and date.');
+    const due = computeFeeDue(promiseTarget);
+    if (!Number.isFinite(amt) || amt <= 0 || amt > due || !ptpDate || ptpDate < indiaDate()) {
+      setPtpError(`Enter a valid promised amount (up to ${formatINR(due)}) and a date today or later.`);
       return;
     }
-    onLogPromise(promiseTarget.id, amt, ptpDate);
-    setPromiseTarget(null);
+    const ok = await onLogPromise(promiseTarget.id, amt, ptpDate);
+    if (ok) setPromiseTarget(null);
+    else setPtpError('Could not save promise-to-pay.');
   }
 
-  function submitNewAccount(e: React.FormEvent) {
+  function openConcessionModal(acc: FeeAccountRecord) {
+    setConcessionTarget(acc);
+    setConcAmount(String(acc.concessionAmount || 0));
+    setConcReason(acc.concessionReason || '');
+    setConcApprover(acc.concessionApprover || 'Principal / Owner');
+    setConcError(null);
+  }
+
+  async function submitConcession(e: React.FormEvent) {
+    e.preventDefault();
+    if (!concessionTarget) return;
+    const amt = Number(concAmount);
+    const maxAllowed = Math.max(0, concessionTarget.totalFee - concessionTarget.paidAmount);
+    if (!Number.isFinite(amt) || amt < 0 || amt > maxAllowed) {
+      setConcError(`Concession must be between ₹0 and ${formatINR(maxAllowed)}.`);
+      return;
+    }
+    if (amt > 0 && (!concReason.trim() || !concApprover.trim())) {
+      setConcError('Concession reason and approver name are required.');
+      return;
+    }
+    const ok = await onApplyConcession(
+      concessionTarget.id,
+      amt,
+      concReason.trim(),
+      concApprover.trim(),
+    );
+    if (ok) setConcessionTarget(null);
+    else setConcError('Could not save concession.');
+  }
+
+  function openReconcileModal(acc: FeeAccountRecord) {
+    setReconcileTarget(acc);
+    setReconStatus(acc.reconciliationStatus);
+    setReconNote('');
+    setReconError(null);
+  }
+
+  async function submitReconcile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reconcileTarget) return;
+    if (!reconNote.trim()) {
+      setReconError('Enter a verification note (e.g., bank statement or UTR check detail).');
+      return;
+    }
+    const ok = await onUpdateReconciliation(reconcileTarget.id, reconStatus, reconNote.trim());
+    if (ok) setReconcileTarget(null);
+    else setReconError('Could not update reconciliation status.');
+  }
+
+  function openRefundModal(acc: FeeAccountRecord) {
+    setRefundTarget(acc);
+    setRefundAmount(String(acc.paidAmount));
+    setRefundReason('');
+    setRefundRef('');
+    setRefundApprover('Finance Manager / Owner');
+    setRefundError(null);
+  }
+
+  async function submitRefund(e: React.FormEvent) {
+    e.preventDefault();
+    if (!refundTarget || !onRecordRefund) return;
+    const amt = Number(refundAmount);
+    if (!Number.isFinite(amt) || amt <= 0 || amt > refundTarget.paidAmount) {
+      setRefundError(`Enter a valid refund amount up to paid balance (${formatINR(refundTarget.paidAmount)}).`);
+      return;
+    }
+    if (!refundReason.trim() || !refundRef.trim()) {
+      setRefundError('Refund reason and reversal reference are required.');
+      return;
+    }
+    const ok = await onRecordRefund(
+      refundTarget.id,
+      amt,
+      refundReason.trim(),
+      refundRef.trim(),
+      refundApprover.trim() || 'Finance Manager',
+    );
+    if (ok) setRefundTarget(null);
+    else setRefundError('Refund could not be recorded (verify role permissions).');
+  }
+
+  async function submitHoldEnable(e: React.FormEvent) {
+    e.preventDefault();
+    if (!holdTarget) return;
+    const reason = holdReasonInput.trim();
+    if (!reason) {
+      setHoldError('Enter a clear reason for enabling Principal Hold.');
+      return;
+    }
+    const ok = await onToggleHold(holdTarget.id, true, reason);
+    if (ok) {
+      setHoldTarget(null);
+      setHoldReasonInput('');
+      setHoldError(null);
+    } else {
+      setHoldError('Could not enable hold.');
+    }
+  }
+
+  async function submitNewAccount(e: React.FormEvent) {
     e.preventDefault();
     const total = Number(newTotalFee);
     const paid = Number(newPaid);
@@ -149,8 +366,10 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       setAddError('Check fee amounts: paid amount cannot exceed total fee.');
       return;
     }
-    onAddAccount({
+    const chosenBranch = newBranchId || branches[0]?.id || '';
+    const ok = await onAddAccount({
       instituteId,
+      ...(chosenBranch ? { branchId: chosenBranch } : {}),
       studentName: newStudent.trim(),
       guardianName: newGuardian.trim(),
       phone: newPhone.trim(),
@@ -171,16 +390,31 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       promiseStatus: 'None',
       promiseDate: null,
       promiseAmount: null,
-      preferredLanguage: 'Hindi',
+      preferredLanguage: newLang,
       cadenceStage: paid === total ? 'Settled' : 'Manual review',
       lastOutboundAt: null,
     });
-    setNewStudent('');
-    setNewGuardian('');
-    setNewPhone('');
-    setNewBatch('');
-    setAddError(null);
-    setShowAddModal(false);
+    if (ok) {
+      setNewStudent('');
+      setNewGuardian('');
+      setNewPhone('');
+      setNewBatch('');
+      setAddError(null);
+      setShowAddModal(false);
+    } else {
+      setAddError('Could not create fee account. Check details and try again.');
+    }
+  }
+
+  function handleExportCsv() {
+    const csv = buildFeesCsv(filteredAccounts);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${instituteId}-fee-ledger-export.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
   return (
@@ -195,17 +429,36 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
             Fee Collection Desk
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setAddError(null);
-            setShowAddModal(true);
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors whitespace-nowrap shrink-0 self-start md:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          Add Fee Account
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={() => setShowReceiptsModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Receipt className="w-4 h-4" />
+            Receipts ({payments.length})
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredAccounts.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddError(null);
+              setShowAddModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Add Fee Account
+          </button>
+        </div>
       </div>
 
       {/* Playbook Guard Notice */}
@@ -273,7 +526,11 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
 
       {/* Status Filter + Search */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto" role="tablist" aria-label="Filter fee accounts">
+        <div
+          className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto"
+          role="tablist"
+          aria-label="Filter fee accounts"
+        >
           {(['All', 'Overdue', 'Promise', 'Mismatch', 'Hold'] as const).map((tab) => (
             <button
               key={tab}
@@ -290,18 +547,85 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
           ))}
         </div>
 
-        <div className="relative w-full lg:w-72">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search student, class, phone..."
-            aria-label="Search fee ledger"
-            className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C3A]/20 focus:border-[#0F4C3A]"
-          />
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+          {branches.length > 0 && (
+            <select
+              aria-label="Filter fee accounts by branch"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className="px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-lg"
+            >
+              <option value="All">All Branches</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+          )}
+          <div className="relative flex-1 lg:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search student, class, phone..."
+              aria-label="Search fee ledger"
+              className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C3A]/20 focus:border-[#0F4C3A]"
+            />
+          </div>
         </div>
       </div>
+
+      {/* Open Guardian Support & Dispute Requests */}
+      {parentRequests.filter((r) => r.status === 'open').length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2.5">
+          <div className="text-xs font-semibold text-amber-950">
+            Open Guardian Portal Requests ({parentRequests.filter((r) => r.status === 'open').length})
+          </div>
+          <div className="space-y-2">
+            {parentRequests
+              .filter((r) => r.status === 'open')
+              .map((req) => {
+                const studentAcc = accounts.find((a) => a.id === req.studentAccountId);
+                return (
+                  <div
+                    key={req.id}
+                    className="bg-white border border-amber-200 rounded-lg p-3 flex flex-col md:flex-row md:items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <strong className="text-slate-900">
+                        {studentAcc?.studentName ?? req.studentAccountId} · {req.type.toUpperCase()}
+                      </strong>
+                      <p className="text-slate-600 mt-0.5">{req.message}</p>
+                    </div>
+                    {onResolveParentRequest && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <input
+                          type="text"
+                          value={resolveNotes[req.id] ?? ''}
+                          onChange={(e) =>
+                            setResolveNotes((prev) => ({ ...prev, [req.id]: e.target.value }))
+                          }
+                          placeholder="Resolution note..."
+                          className="px-2.5 py-1 border border-slate-200 rounded text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const note = (resolveNotes[req.id] ?? '').trim() || 'Reviewed and actioned by Fee Desk.';
+                            void onResolveParentRequest(req.id, note);
+                          }}
+                          className="px-2.5 py-1 bg-[#0F4C3A] text-white rounded font-medium hover:bg-[#0B3B2D]"
+                        >
+                          Resolve
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
 
       {/* Fee Ledger Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -330,7 +654,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                   const compliance = canContactParent({
                     holdSensitive: acc.holdSensitive,
                     localHour: currentHour,
-                    outboundCountTodayOnChannel: 0 // Display only; contact history is not verified.,
+                    outboundCountTodayOnChannel: 0,
                   });
 
                   return (
@@ -341,22 +665,35 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                           onClick={() => onSelectAccount(acc)}
                           className="ey-person text-left group"
                         >
-                          <span className="ey-avatar" aria-hidden="true">{acc.studentName.split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase()}</span><div><div className="font-semibold text-slate-900 group-hover:text-[#0F4C3A]">
-                            {acc.studentName}
-                          </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {acc.classBatch} · {acc.guardianName} · <span className="font-mono-num">{acc.phone}</span>
-                          </div>
-                          {acc.concessionAmount > 0 && (
+                          <span className="ey-avatar" aria-hidden="true">
+                            {acc.studentName
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((n) => n[0])
+                              .join('')
+                              .toUpperCase()}
+                          </span>
+                          <div>
+                            <div className="font-semibold text-slate-900 group-hover:text-[#0F4C3A]">
+                              {acc.studentName}
+                            </div>
                             <div className="text-xs text-slate-500 mt-0.5">
-                              Concession: {formatINR(acc.concessionAmount)} ({acc.concessionReason || 'Not recorded'})
+                              {acc.classBatch} · {acc.guardianName} ·{' '}
+                              <span className="font-mono-num">{acc.phone}</span>
                             </div>
-                          )}
-                          {acc.holdSensitive && (
-                            <div className="text-xs font-semibold text-amber-800 mt-1">
-                              Principal Hold Active — {acc.holdReason || 'Outbound contact blocked in task view'}
-                            </div>
-                          )}</div>
+                            {acc.concessionAmount > 0 && (
+                              <div className="text-xs text-slate-500 mt-0.5">
+                                Concession: {formatINR(acc.concessionAmount)} (
+                                {acc.concessionReason || 'Not recorded'})
+                              </div>
+                            )}
+                            {acc.holdSensitive && (
+                              <div className="text-xs font-semibold text-amber-800 mt-1">
+                                Principal Hold Active —{' '}
+                                {acc.holdReason || 'Outbound contact blocked in task view'}
+                              </div>
+                            )}
+                          </div>
                         </button>
                       </td>
 
@@ -432,7 +769,17 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                               </button>
                               <button
                                 type="button"
+                                aria-label={`Approve concession for ${acc.studentName}`}
+                                title="Approve Concession / Waiver"
+                                onClick={() => openConcessionModal(acc)}
+                                className="p-1.5 text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                              >
+                                <BadgePercent className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
                                 aria-label={`Payment integration status for ${acc.studentName}`}
+                                title="Gateway / QR Status"
                                 onClick={() => setQrTarget(acc)}
                                 className="p-1.5 text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
                               >
@@ -442,15 +789,35 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={() =>
-                              onToggleHold(
-                                acc.id,
-                                !acc.holdSensitive,
-                                acc.holdSensitive
-                                  ? ''
-                                  : 'Flagged for Principal-only empathetic follow-up.',
-                              )
-                            }
+                            aria-label={`Review reconciliation for ${acc.studentName}`}
+                            title="Manual Reconciliation Review"
+                            onClick={() => openReconcileModal(acc)}
+                            className="p-1.5 text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                          >
+                            <CheckSquare className="w-3.5 h-3.5" />
+                          </button>
+                          {onRecordRefund && acc.paidAmount > 0 && (
+                            <button
+                              type="button"
+                              aria-label={`Approve refund for ${acc.studentName}`}
+                              title="Record Approved Refund / Reversal"
+                              onClick={() => openRefundModal(acc)}
+                              className="p-1.5 text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (acc.holdSensitive) {
+                                void onToggleHold(acc.id, false, '');
+                              } else {
+                                setHoldTarget(acc);
+                                setHoldReasonInput('');
+                                setHoldError(null);
+                              }
+                            }}
                             aria-label={
                               acc.holdSensitive
                                 ? `Release Principal Hold for ${acc.studentName}`
@@ -478,7 +845,12 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
 
       {/* Record Payment Modal */}
       {paymentTarget && (
-        <div role="dialog" aria-modal="true" aria-label="Record manual payment" className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Record manual payment"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
@@ -488,7 +860,11 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {payError && <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">{payError}</div>}
+            {payError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {payError}
+              </div>
+            )}
             <form onSubmit={submitPayment} className="space-y-4">
               <div>
                 <label htmlFor="pay-amount" className="block text-xs font-medium text-slate-700 mb-1">
@@ -497,6 +873,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                 <input
                   id="pay-amount"
                   type="number"
+                  step="0.01"
                   value={payAmount}
                   onChange={(e) => setPayAmount(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
@@ -527,6 +904,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                 <input
                   id="pay-ref"
                   type="text"
+                  maxLength={100}
                   value={payRef}
                   onChange={(e) => setPayRef(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
@@ -537,7 +915,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                   Cancel
                 </button>
                 <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D]">
-                  Match & Post Receipt
+                  Save Receipt (Pending Verification)
                 </button>
               </div>
             </form>
@@ -547,7 +925,12 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
 
       {/* Promise-to-Pay Modal */}
       {promiseTarget && (
-        <div role="dialog" aria-modal="true" aria-label="Promise to pay" className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Promise to pay"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
@@ -557,7 +940,11 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {ptpError && <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">{ptpError}</div>}
+            {ptpError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {ptpError}
+              </div>
+            )}
             <form onSubmit={submitPromise} className="space-y-4">
               <div>
                 <label htmlFor="ptp-amount" className="block text-xs font-medium text-slate-700 mb-1">
@@ -566,6 +953,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                 <input
                   id="ptp-amount"
                   type="number"
+                  step="0.01"
                   value={ptpAmount}
                   onChange={(e) => setPtpAmount(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
@@ -578,6 +966,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                 <input
                   id="ptp-date"
                   type="date"
+                  min={indiaDate()}
                   value={ptpDate}
                   onChange={(e) => setPtpDate(e.target.value)}
                   className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
@@ -596,9 +985,404 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
         </div>
       )}
 
+      {/* Concession Approval Modal */}
+      {concessionTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Approve fee concession"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900">
+                Concession / Waiver — {concessionTarget.studentName}
+              </h2>
+              <button type="button" aria-label="Close" onClick={() => setConcessionTarget(null)} className="p-1 text-slate-500">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {concError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {concError}
+              </div>
+            )}
+            <form onSubmit={submitConcession} className="space-y-4">
+              <div>
+                <label htmlFor="conc-amount" className="block text-xs font-medium text-slate-700 mb-1">
+                  Approved Concession (₹) — Max {formatINR(Math.max(0, concessionTarget.totalFee - concessionTarget.paidAmount))}
+                </label>
+                <input
+                  id="conc-amount"
+                  type="number"
+                  step="0.01"
+                  value={concAmount}
+                  onChange={(e) => setConcAmount(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="conc-reason" className="block text-xs font-medium text-slate-700 mb-1">
+                  Reason (e.g. Merit Scholarship, Sibling Discount, Hardship)
+                </label>
+                <input
+                  id="conc-reason"
+                  type="text"
+                  maxLength={160}
+                  value={concReason}
+                  onChange={(e) => setConcReason(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="conc-approver" className="block text-xs font-medium text-slate-700 mb-1">
+                  Approved By (Principal / Trustee / Owner)
+                </label>
+                <input
+                  id="conc-approver"
+                  type="text"
+                  maxLength={80}
+                  value={concApprover}
+                  onChange={(e) => setConcApprover(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setConcessionTarget(null)} className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg">
+                  Cancel
+                </button>
+                <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D]">
+                  Save Concession
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manual Reconciliation Status Modal */}
+      {reconcileTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Manual reconciliation review"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900">
+                Reconciliation Review — {reconcileTarget.studentName}
+              </h2>
+              <button type="button" aria-label="Close" onClick={() => setReconcileTarget(null)} className="p-1 text-slate-500">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {reconError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {reconError}
+              </div>
+            )}
+            <form onSubmit={submitReconcile} className="space-y-4">
+              <div>
+                <label htmlFor="recon-status" className="block text-xs font-medium text-slate-700 mb-1">
+                  Manual Reconciliation Status
+                </label>
+                <select
+                  id="recon-status"
+                  value={reconStatus}
+                  onChange={(e) => setReconStatus(e.target.value as ReconciliationStatus)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                >
+                  <option value="Matched">Matched (verified against school bank statement)</option>
+                  <option value="Pending">Pending (awaiting bank confirmation)</option>
+                  <option value="Mismatch">Mismatch (UTR/amount discrepancy flagged)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="recon-note" className="block text-xs font-medium text-slate-700 mb-1">
+                  Verification Note (logged to audit trail)
+                </label>
+                <input
+                  id="recon-note"
+                  type="text"
+                  maxLength={240}
+                  value={reconNote}
+                  onChange={(e) => setReconNote(e.target.value)}
+                  placeholder="e.g. Verified UTR against bank statement Dec 11"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setReconcileTarget(null)} className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg">
+                  Cancel
+                </button>
+                <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D]">
+                  Update Status
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Principal Hold Reason Modal */}
+      {holdTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Enable principal hold"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900">
+                Enable Principal Hold — {holdTarget.studentName}
+              </h2>
+              <button type="button" aria-label="Close" onClick={() => setHoldTarget(null)} className="p-1 text-slate-500">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {holdError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {holdError}
+              </div>
+            )}
+            <form onSubmit={submitHoldEnable} className="space-y-4">
+              <p className="text-xs text-slate-600">
+                All automated/operator reminder queues for this student will pause immediately until released by the Principal or Owner.
+              </p>
+              <div>
+                <label htmlFor="hold-reason" className="block text-xs font-medium text-slate-700 mb-1">
+                  Reason (e.g. Medical hardship, fee dispute under review)
+                </label>
+                <input
+                  id="hold-reason"
+                  type="text"
+                  maxLength={240}
+                  value={holdReasonInput}
+                  onChange={(e) => setHoldReasonInput(e.target.value)}
+                  placeholder="Enter reason for sensitive hold"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setHoldTarget(null)} className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg">
+                  Cancel
+                </button>
+                <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D]">
+                  Enable Hold
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manual Receipts Viewer Modal */}
+      {showReceiptsModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Manual payment receipts"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Recorded Manual Payment Receipts</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Append-only ledger entries. Manual entries are not proof of automated bank or gateway settlement.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {payments.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const csv = buildReceiptsCsv(payments, accounts);
+                      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                      const url = URL.createObjectURL(blob);
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = `${instituteId}-receipts-export.csv`;
+                      link.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export Receipts CSV
+                  </button>
+                )}
+                <button type="button" aria-label="Close" onClick={() => setShowReceiptsModal(false)} className="p-1 text-slate-500">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            {payments.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                No payment receipts recorded in this session/workspace yet.
+              </p>
+            ) : (
+              <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+                {payments.map((p) => {
+                  const acc = accounts.find((a) => a.id === p.accountId);
+                  return (
+                    <div key={p.id} className="p-3 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          {acc ? `${acc.studentName} (${acc.classBatch})` : p.accountId}
+                        </div>
+                        <div className="text-slate-500 font-mono-num mt-0.5">
+                          Ref: {p.reference} · Mode: {p.mode} · Source: {p.source}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-right">
+                          <div className="font-mono-num font-semibold text-emerald-700">{formatINR(p.amount)}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {new Date(p.createdAt).toLocaleDateString('en-IN')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const text = formatReceiptText(p, acc, instituteName);
+                            const blob = new Blob([text], { type: 'text/plain;charset=utf-8;' });
+                            const url = URL.createObjectURL(blob);
+                            const link = document.createElement('a');
+                            link.href = url;
+                            link.download = `receipt-${p.reference}.txt`;
+                            link.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-slate-200 rounded hover:bg-slate-50"
+                        >
+                          <Download className="w-3 h-3" />
+                          Voucher
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowReceiptsModal(false)}
+                className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Refund Approval Modal */}
+      {refundTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Record approved refund"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900">
+                Approve Fee Refund / Reversal — {refundTarget.studentName}
+              </h2>
+              <button type="button" aria-label="Close" onClick={() => setRefundTarget(null)} className="p-1 text-slate-500">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {refundError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {refundError}
+              </div>
+            )}
+            <form onSubmit={submitRefund} className="space-y-3">
+              <div>
+                <label htmlFor="ref-amount" className="block text-xs font-medium text-slate-700 mb-1">
+                  Refund Amount (₹) — Paid {formatINR(refundTarget.paidAmount)}
+                </label>
+                <input
+                  id="ref-amount"
+                  type="number"
+                  step="0.01"
+                  required
+                  value={refundAmount}
+                  onChange={(e) => setRefundAmount(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="ref-reason" className="block text-xs font-medium text-slate-700 mb-1">
+                  Approved Reason
+                </label>
+                <input
+                  id="ref-reason"
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={refundReason}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  placeholder="e.g. Admission withdrawn within refund window"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="ref-utr" className="block text-xs font-medium text-slate-700 mb-1">
+                    Reversal Reference
+                  </label>
+                  <input
+                    id="ref-utr"
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={refundRef}
+                    onChange={(e) => setRefundRef(e.target.value)}
+                    placeholder="e.g. REF-NEFT-4012"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="ref-approver" className="block text-xs font-medium text-slate-700 mb-1">
+                    Approver
+                  </label>
+                  <input
+                    id="ref-approver"
+                    type="text"
+                    maxLength={80}
+                    value={refundApprover}
+                    onChange={(e) => setRefundApprover(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setRefundTarget(null)} className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg">
+                  Cancel
+                </button>
+                <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg">
+                  Record Refund
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Payment integration status & UPI QR Modal */}
       {qrTarget && (
-        <div role="dialog" aria-modal="true" aria-label="Sensitive account hold" className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Payment integration status"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Payment integration status</h2>
@@ -607,13 +1391,102 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
               </button>
             </div>
             <div className="bg-[#F8F9FB] border border-slate-200 rounded-lg p-4 space-y-2 text-xs">
-              <div className="font-semibold text-slate-900">{qrTarget.studentName} · {qrTarget.classBatch}</div>
+              <div className="font-semibold text-slate-900">
+                {qrTarget.studentName} · {qrTarget.classBatch}
+              </div>
               <div className="font-mono-num text-slate-700">
                 Due Amount: <strong>{formatINR(computeFeeDue(qrTarget))}</strong>
               </div>
             </div>
-            <p className="text-xs text-slate-600">Payment gateway is not connected. No payment link or QR is generated. Use only the institute’s independently verified payment channel.</p>
-            <div className="flex justify-end">
+
+            <div className="border border-slate-200 rounded-lg p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800">Installment Allocation Schedule</span>
+                <select
+                  aria-label="Number of installments"
+                  value={installmentCount}
+                  onChange={(e) => setInstallmentCount(Number(e.target.value))}
+                  className="border border-slate-200 rounded px-2 py-1 bg-white"
+                >
+                  {[2, 3, 4, 6].map((n) => (
+                    <option key={n} value={n}>
+                      {n} parts
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                {allocatePaidToInstallments({
+                  schedule: buildInstallmentSchedule({
+                    totalFee: qrTarget.totalFee,
+                    concessionAmount: qrTarget.concessionAmount,
+                    count: installmentCount,
+                    startDate: qrTarget.dueDate,
+                  }),
+                  paidAmount: qrTarget.paidAmount,
+                }).map((inst) => (
+                  <div key={inst.installmentNumber} className="py-1.5 flex items-center justify-between font-mono-num">
+                    <span className="text-slate-600">
+                      #{inst.installmentNumber} ({inst.dueDate})
+                    </span>
+                    <span className="text-slate-900">
+                      {formatINR(inst.amountDue)} ·{' '}
+                      <strong
+                        className={
+                          inst.status === 'Paid'
+                            ? 'text-emerald-700'
+                            : inst.status === 'Overdue'
+                              ? 'text-red-700'
+                              : 'text-amber-700'
+                        }
+                      >
+                        {inst.status}
+                      </strong>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Payment gateway is not connected. No payment link or QR is generated. Use only the institute’s independently verified payment channel.
+            </p>
+            {initiatedIntentInfo && (
+              <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg p-2.5">
+                {initiatedIntentInfo}
+              </div>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              {onInitiatePaymentIntent && computeFeeDue(qrTarget) > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onInitiatePaymentIntent(qrTarget.id, computeFeeDue(qrTarget)).then((id) => {
+                      if (id) {
+                        setInitiatedIntentInfo(
+                          `Tracked unverified intent ${id} created (status: initiated — awaits verified webhook).`,
+                        );
+                      }
+                    })
+                  }
+                  className="px-3.5 py-2 text-xs font-medium border border-slate-200 text-slate-800 rounded-lg hover:bg-slate-50"
+                >
+                  Log Initiated Intent
+                </button>
+              )}
+              {onSaveInstallmentPlan && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onSaveInstallmentPlan(qrTarget.id, installmentCount, qrTarget.dueDate).then((ok) => {
+                      if (ok) setQrTarget(null);
+                    })
+                  }
+                  className="px-4 py-2 text-sm font-medium border border-slate-200 text-slate-800 rounded-lg hover:bg-slate-50"
+                >
+                  Save {installmentCount}-Part Schedule
+                </button>
+              )}
               <button type="button" onClick={() => setQrTarget(null)} className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg">
                 Done
               </button>
@@ -624,7 +1497,12 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
 
       {/* Add Fee Account Modal */}
       {showAddModal && (
-        <div role="dialog" aria-modal="true" aria-label="Add fee account" className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add fee account"
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+        >
           <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Add Student Fee Account</h2>
@@ -632,42 +1510,142 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {addError && <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">{addError}</div>}
+            {addError && (
+              <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+                {addError}
+              </div>
+            )}
             <form onSubmit={submitNewAccount} className="space-y-4">
-              <label className="block text-xs">Due date<input required type="date" value={newDueDate} onChange={e=>setNewDueDate(e.target.value)} className="block border rounded p-2"/></label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-xs">
+                  Due date
+                  <input
+                    required
+                    type="date"
+                    value={newDueDate}
+                    onChange={(e) => setNewDueDate(e.target.value)}
+                    className="mt-1 block w-full border border-slate-200 rounded-lg p-2"
+                  />
+                </label>
+                <label className="block text-xs">
+                  Preferred Language
+                  <select
+                    value={newLang}
+                    onChange={(e) => setNewLang(e.target.value as 'English' | 'Hindi' | 'Hinglish')}
+                    className="mt-1 block w-full border border-slate-200 rounded-lg p-2 bg-white"
+                  >
+                    <option value="Hindi">Hindi</option>
+                    <option value="English">English</option>
+                    <option value="Hinglish">Hinglish</option>
+                  </select>
+                </label>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="fee-stu" className="block text-xs font-medium text-slate-700 mb-1">Student Name</label>
-                  <input id="fee-stu" type="text" value={newStudent} onChange={(e) => setNewStudent(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+                  <label htmlFor="fee-stu" className="block text-xs font-medium text-slate-700 mb-1">
+                    Student Name
+                  </label>
+                  <input
+                    id="fee-stu"
+                    type="text"
+                    value={newStudent}
+                    onChange={(e) => setNewStudent(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  />
                 </div>
                 <div>
-                  <label htmlFor="fee-guard" className="block text-xs font-medium text-slate-700 mb-1">Guardian Name</label>
-                  <input id="fee-guard" type="text" value={newGuardian} onChange={(e) => setNewGuardian(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+                  <label htmlFor="fee-guard" className="block text-xs font-medium text-slate-700 mb-1">
+                    Guardian Name
+                  </label>
+                  <input
+                    id="fee-guard"
+                    type="text"
+                    value={newGuardian}
+                    onChange={(e) => setNewGuardian(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  />
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="fee-phone" className="block text-xs font-medium text-slate-700 mb-1">Parent Phone</label>
-                  <input id="fee-phone" type="tel" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder="+91 98290 12345" className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+                  <label htmlFor="fee-phone" className="block text-xs font-medium text-slate-700 mb-1">
+                    Parent Phone
+                  </label>
+                  <input
+                    id="fee-phone"
+                    type="tel"
+                    value={newPhone}
+                    onChange={(e) => setNewPhone(e.target.value)}
+                    placeholder="+91 98290 12345"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  />
                 </div>
                 <div>
-                  <label htmlFor="fee-batch" className="block text-xs font-medium text-slate-700 mb-1">Class / Batch</label>
-                  <input id="fee-batch" type="text" value={newBatch} onChange={(e) => setNewBatch(e.target.value)} placeholder="Class 8-A / NEET Target" className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg" />
+                  <label htmlFor="fee-batch" className="block text-xs font-medium text-slate-700 mb-1">
+                    Class / Batch
+                  </label>
+                  <input
+                    id="fee-batch"
+                    type="text"
+                    value={newBatch}
+                    onChange={(e) => setNewBatch(e.target.value)}
+                    placeholder="Class 8-A / NEET Target"
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="fee-total" className="block text-xs font-medium text-slate-700 mb-1">Total Fee (₹)</label>
-                  <input id="fee-total" type="number" value={newTotalFee} onChange={(e) => setNewTotalFee(e.target.value)} className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg" />
+                  <label htmlFor="fee-total" className="block text-xs font-medium text-slate-700 mb-1">
+                    Total Fee (₹)
+                  </label>
+                  <input
+                    id="fee-total"
+                    type="number"
+                    step="0.01"
+                    value={newTotalFee}
+                    onChange={(e) => setNewTotalFee(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
+                  />
                 </div>
                 <div>
-                  <label htmlFor="fee-paid" className="block text-xs font-medium text-slate-700 mb-1">Already Paid (₹)</label>
-                  <input id="fee-paid" type="number" value={newPaid} onChange={(e) => setNewPaid(e.target.value)} className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg" />
+                  <label htmlFor="fee-paid" className="block text-xs font-medium text-slate-700 mb-1">
+                    Already Paid (₹)
+                  </label>
+                  <input
+                    id="fee-paid"
+                    type="number"
+                    step="0.01"
+                    value={newPaid}
+                    onChange={(e) => setNewPaid(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg"
+                  />
                 </div>
               </div>
+              {branches.length > 0 && (
+                <div>
+                  <label htmlFor="fee-branch" className="block text-xs font-medium text-slate-700 mb-1">
+                    Branch
+                  </label>
+                  <select
+                    id="fee-branch"
+                    value={newBranchId || branches[0]?.id || ''}
+                    onChange={(e) => setNewBranchId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowAddModal(false)} className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg">Cancel</button>
-                <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg">Add to Ledger</button>
+                <button type="button" onClick={() => setShowAddModal(false)} className="px-3.5 py-2 text-sm border border-slate-200 rounded-lg">
+                  Cancel
+                </button>
+                <button type="submit" className="px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg">
+                  Add to Ledger
+                </button>
               </div>
             </form>
           </div>

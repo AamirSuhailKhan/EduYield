@@ -1,10 +1,11 @@
-import { requestAi } from '../lib/aiClient';
+import { parseJsonSafe, requestAi } from '../lib/aiClient';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PhoneCall, Sparkles, CheckCircle2, AlertCircle, BookOpen } from 'lucide-react';
 import {
   formatINR,
   type OperatorTask,
   type TaskStatus,
+  type TimelineInteraction,
 } from '../utils/revenueLogic';
 import { COUNSELLOR_SCRIPT_SKELETON, TOP_OBJECTION_PLAYBOOK } from '../data/seedData';
 
@@ -12,6 +13,7 @@ interface TaskQueueViewProps {
   instituteName: string;
   onGenerateReviews: () => void;
   tasks: OperatorTask[];
+  shiftHandovers?: TimelineInteraction[];
   onCompleteTask: (params: {
     taskId: string;
     status: TaskStatus;
@@ -19,6 +21,17 @@ interface TaskQueueViewProps {
     notes: string;
     flagHold?: boolean;
   }) => void;
+  onCreateTask?: (params: {
+    desk: 'admissions' | 'fees';
+    studentName: string;
+    contactName: string;
+    phone: string;
+    title: string;
+    channel: OperatorTask['channel'];
+    priority: OperatorTask['priority'];
+    notes?: string;
+  }) => Promise<boolean>;
+  onLogShiftHandover?: (summary: string) => Promise<boolean>;
 }
 
 interface AiCallSummaryResult {
@@ -45,10 +58,24 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
   instituteName,
   onGenerateReviews,
   tasks,
+  shiftHandovers = [],
   onCompleteTask,
+  onCreateTask,
+  onLogShiftHandover,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'Pending' | 'Completed' | 'Escalated' | 'All'>('Pending');
   const [deskFilter, setDeskFilter] = useState<'all' | 'admissions' | 'fees'>('all');
+  const [breachedOnly, setBreachedOnly] = useState(false);
+  const [handoverNote, setHandoverNote] = useState('');
+  const [handoverSaved, setHandoverSaved] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showNewCallback, setShowNewCallback] = useState(false);
+  const [cbDesk, setCbDesk] = useState<'admissions' | 'fees'>('admissions');
+  const [cbStudent, setCbStudent] = useState('');
+  const [cbContact, setCbContact] = useState('');
+  const [cbPhone, setCbPhone] = useState('');
+  const [cbTitle, setCbTitle] = useState('');
+  const [cbPriority, setCbPriority] = useState<OperatorTask['priority']>('High');
+  const [cbError, setCbError] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(tasks[0]?.id ?? null);
   const [outcome, setOutcome] = useState(CALL_OUTCOMES[0]);
   const [callNotes, setCallNotes] = useState('');
@@ -58,14 +85,24 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
   const [loadingAi, setLoadingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [confirmDeidentified, setConfirmDeidentified] = useState(false);
 
   const filteredTasks = useMemo(() => {
     return tasks.filter((t) => {
       if (statusFilter !== 'All' && t.status !== statusFilter) return false;
       if (deskFilter !== 'all' && t.desk !== deskFilter) return false;
+      if (breachedOnly && !(t.status === 'Pending' && t.elapsedMinutes > t.slaMinutes)) return false;
       return true;
     });
-  }, [tasks, statusFilter, deskFilter]);
+  }, [tasks, statusFilter, deskFilter, breachedOnly]);
+
+  const shiftStats = useMemo(() => {
+    const pending = tasks.filter((t) => t.status === 'Pending').length;
+    const completed = tasks.filter((t) => t.status === 'Completed').length;
+    const escalated = tasks.filter((t) => t.status === 'Escalated').length;
+    const slaBreached = tasks.filter((t) => t.status === 'Pending' && t.elapsedMinutes > t.slaMinutes).length;
+    return { pending, completed, escalated, slaBreached };
+  }, [tasks]);
 
   const activeTask = useMemo(() => {
     if (selectedTaskId) {
@@ -94,10 +131,10 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
           desk: activeTask.desk,
           notes: callNotes,
         }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not analyze call notes.');
-      if (version===requestVersion.current) setAiResult(data);
+      }, confirmDeidentified);
+      const data = await parseJsonSafe(res);
+      if (!res.ok) throw new Error(String(data.error || 'Could not analyze call notes.'));
+      if (version===requestVersion.current) setAiResult(data as unknown as AiCallSummaryResult);
     } catch (err) {
       if (version===requestVersion.current) setAiError(err instanceof Error ? err.message : 'Unable to reach AI copilot.');
     } finally {
@@ -136,7 +173,18 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
             Operator Task Queue
           </h1>
-          <button type="button" className="ey-secondary-action" onClick={onGenerateReviews}>Generate today’s fee review tasks <span aria-hidden="true">↗</span></button>
+          <div className="flex flex-wrap items-center gap-3 mt-1">
+            <button type="button" className="ey-secondary-action" onClick={onGenerateReviews}>Generate today’s fee review tasks <span aria-hidden="true">↗</span></button>
+            {onCreateTask && (
+              <button
+                type="button"
+                onClick={() => setShowNewCallback((v) => !v)}
+                className="text-xs font-medium text-[#0F4C3A] underline"
+              >
+                {showNewCallback ? 'Hide Callback Form' : '+ Schedule Callback Task'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -173,7 +221,187 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setBreachedOnly((v) => !v)}
+            aria-pressed={breachedOnly}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+              breachedOnly
+                ? 'bg-red-50 border-red-300 text-red-800'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            SLA Breached ({shiftStats.slaBreached})
+          </button>
         </div>
+      </div>
+
+      {showNewCallback && onCreateTask && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setCbError(null);
+            if (!cbStudent.trim() || !cbTitle.trim() || cbPhone.replace(/\D/g, '').length < 10) {
+              setCbError('Enter task title, student name, and valid 10-digit phone.');
+              return;
+            }
+            const ok = await onCreateTask({
+              desk: cbDesk,
+              studentName: cbStudent.trim(),
+              contactName: cbContact.trim() || 'Parent / Guardian',
+              phone: cbPhone.trim(),
+              title: cbTitle.trim(),
+              channel: 'Call',
+              priority: cbPriority,
+            });
+            if (ok) {
+              setCbStudent('');
+              setCbContact('');
+              setCbPhone('');
+              setCbTitle('');
+              setShowNewCallback(false);
+            }
+          }}
+          className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 text-xs"
+        >
+          <div className="font-semibold text-slate-900">Schedule Operator Callback / Follow-Up Task</div>
+          {cbError && <p role="alert" className="text-red-700">{cbError}</p>}
+          <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+            <select
+              value={cbDesk}
+              onChange={(e) => setCbDesk(e.target.value as 'admissions' | 'fees')}
+              aria-label="Callback desk"
+              className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white"
+            >
+              <option value="admissions">Admissions</option>
+              <option value="fees">Fees</option>
+            </select>
+            <input
+              type="text"
+              required
+              value={cbStudent}
+              onChange={(e) => setCbStudent(e.target.value)}
+              placeholder="Student name"
+              className="border border-slate-200 rounded-lg px-2.5 py-1.5"
+            />
+            <input
+              type="text"
+              value={cbContact}
+              onChange={(e) => setCbContact(e.target.value)}
+              placeholder="Guardian name"
+              className="border border-slate-200 rounded-lg px-2.5 py-1.5"
+            />
+            <input
+              type="tel"
+              required
+              value={cbPhone}
+              onChange={(e) => setCbPhone(e.target.value)}
+              placeholder="10-digit phone"
+              className="border border-slate-200 rounded-lg px-2.5 py-1.5"
+            />
+            <input
+              type="text"
+              required
+              value={cbTitle}
+              onChange={(e) => setCbTitle(e.target.value)}
+              placeholder="Callback objective..."
+              className="sm:col-span-2 border border-slate-200 rounded-lg px-2.5 py-1.5"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-slate-600">
+              <span>Priority</span>
+              <select
+                value={cbPriority}
+                onChange={(e) => setCbPriority(e.target.value as OperatorTask['priority'])}
+                className="border border-slate-200 rounded px-2 py-1 bg-white"
+              >
+                <option value="Urgent">Urgent</option>
+                <option value="High">High</option>
+                <option value="Normal">Normal</option>
+              </select>
+            </label>
+            <button type="submit" className="px-3.5 py-1.5 font-medium text-white bg-[#0F4C3A] rounded-lg">
+              Add to Queue
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Managed Service Daily Shift & Handover Strip */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 bg-white border border-slate-200 rounded-xl p-4 items-center">
+        <div className="lg:col-span-6 grid grid-cols-4 gap-3 text-center sm:text-left">
+          <div>
+            <div className="text-[11px] text-slate-500">Pending</div>
+            <div className="text-lg font-mono-num font-semibold text-slate-900">{shiftStats.pending}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-500">Completed</div>
+            <div className="text-lg font-mono-num font-semibold text-emerald-700">{shiftStats.completed}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-500">Escalated</div>
+            <div className="text-lg font-mono-num font-semibold text-amber-700">{shiftStats.escalated}</div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-500">SLA Breached</div>
+            <div className="text-lg font-mono-num font-semibold text-red-700">{shiftStats.slaBreached}</div>
+          </div>
+        </div>
+        {onLogShiftHandover && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!handoverNote.trim()) return;
+              const ok = await onLogShiftHandover(
+                `[Shift Handover · Pending:${shiftStats.pending}, Completed:${shiftStats.completed}, Escalated:${shiftStats.escalated}] ${handoverNote.trim()}`,
+              );
+              if (ok) {
+                setHandoverSaved({ ok: true, text: `Handover logged at ${new Date().toLocaleTimeString()}.` });
+                setHandoverNote('');
+              } else {
+                setHandoverSaved({ ok: false, text: 'Unable to save shift handover. Check permissions or account status.' });
+              }
+            }}
+            className="lg:col-span-6 flex flex-col sm:flex-row gap-2"
+          >
+            <input
+              type="text"
+              maxLength={240}
+              value={handoverNote}
+              onChange={(e) => setHandoverNote(e.target.value)}
+              placeholder="Shift handover note for incoming operator..."
+              aria-label="Shift handover summary"
+              className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+            />
+            <button
+              type="submit"
+              className="px-3 py-1.5 text-xs font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] whitespace-nowrap"
+            >
+              Log Handover
+            </button>
+          </form>
+        )}
+        {handoverSaved && (
+          <p role={handoverSaved.ok ? undefined : 'alert'} className={`lg:col-span-12 text-xs ${handoverSaved.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+            {handoverSaved.text}
+          </p>
+        )}
+        {shiftHandovers.length > 0 && (
+          <div className="lg:col-span-12 border-t border-slate-100 pt-2.5 space-y-1.5 text-xs">
+            <div className="font-semibold text-slate-700">Recent Shift Handovers ({shiftHandovers.length})</div>
+            <div className="space-y-1">
+              {shiftHandovers.slice(0, 3).map((item) => (
+                <div key={item.id} className="bg-[#F8F9FB] border border-slate-200 rounded px-2.5 py-1.5 text-slate-700 flex flex-wrap justify-between gap-2">
+                  <span>{item.summary}</span>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {item.actor} · {new Date(item.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Split Workspace: Queue Left, Active Call Logger Right */}
@@ -256,9 +484,9 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
                 </div>
                 <span
                   aria-label="No telephony integration"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] whitespace-nowrap shrink-0 self-start"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap shrink-0 self-start"
                 >
-                  <PhoneCall className="w-3.5 h-3.5" />
+                  <PhoneCall className="w-3.5 h-3.5 text-slate-500" />
                   Manual contact only
                 </span>
               </div>
@@ -321,9 +549,18 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
                       rows={4}
                       value={callNotes}
                       onChange={(e) => setCallNotes(e.target.value)}
-                      placeholder="e.g. Spoke with Rajesh ji in Hindi. Confirmed Rohan is in Class 11 CBSE. Wants Saturday 11 AM demo at FC Road, asked about 3-instalment fee schedule..."
+                      placeholder="e.g. Spoke with guardian in Hindi. Confirmed Class 11 CBSE. Wants Saturday 11 AM demo, asked about 3-instalment fee schedule..."
                       className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C3A]/20 focus:border-[#0F4C3A]"
                     />
+                    <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={confirmDeidentified}
+                        onChange={(e) => setConfirmDeidentified(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300"
+                      />
+                      <span>Confirm call notes contain no personal identifiers (names, phones, emails) before AI extraction.</span>
+                    </label>
                   </div>
 
                   {aiError && (

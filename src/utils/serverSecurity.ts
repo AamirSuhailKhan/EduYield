@@ -1,0 +1,183 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export interface PiiScreenResult {
+  hasPii: boolean;
+  reasons: string[];
+}
+
+/**
+ * Screens de-identified operator payloads before sending text to external AI providers.
+ * Blocks phone numbers (10-12 digit Indian/international patterns), email addresses,
+ * and 12-digit Aadhaar-formatted numeric identifiers.
+ */
+export function screenTextForPii(text: string): PiiScreenResult {
+  const reasons: string[] = [];
+  const normalized = text || '';
+
+  // Match 10-digit Indian mobile numbers (starting 6-9) or +91 prefixed phone numbers
+  const phoneRegex = /(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b|\b\d{10}\b/;
+  if (phoneRegex.test(normalized)) {
+    reasons.push('Contains a phone number pattern.');
+  }
+
+  // Match email addresses
+  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
+  if (emailRegex.test(normalized)) {
+    reasons.push('Contains an email address.');
+  }
+
+  // Match 12-digit spaced/unspaced Aadhaar-like numeric IDs (avoid matching currency with ₹/Rs)
+  const aadhaarRegex = /(?<![₹\d])\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b(?!\d)/;
+  if (aadhaarRegex.test(normalized)) {
+    reasons.push('Contains a 12-digit identifier pattern.');
+  }
+
+  return {
+    hasPii: reasons.length > 0,
+    reasons,
+  };
+}
+
+/**
+ * Redacts phone numbers, emails, and bearer tokens from operational log strings.
+ */
+export function redactLogText(input: string): string {
+  return String(input || '')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[REDACTED_EMAIL]')
+    .replace(/(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g, '[REDACTED_PHONE]');
+}
+
+/**
+ * Verifies an HMAC-SHA256 webhook signature (e.g., Razorpay X-Razorpay-Signature)
+ * using constant-time buffer comparison. Never trusts unverified payloads.
+ */
+export function verifyHmacSha256Signature(params: {
+  rawBody: string | Buffer;
+  signatureHex: string | undefined;
+  secret: string | undefined;
+}): boolean {
+  const { rawBody, signatureHex, secret } = params;
+  if (!secret || !signatureHex) return false;
+  const cleanedSig = signatureHex.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(cleanedSig)) return false;
+
+  const expectedHex = createHmac('sha256', secret).update(rawBody).digest('hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const providedBuf = Buffer.from(cleanedSig, 'hex');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return timingSafeEqual(expectedBuf, providedBuf);
+}
+
+export interface NormalizedPaymentWebhookEvent {
+  provider: 'razorpay';
+  eventId: string;
+  eventType: string;
+  paymentId: string;
+  orderId: string | null;
+  amountPaise: number;
+  currency: string;
+  status: 'captured' | 'authorized' | 'failed' | 'refunded' | 'unknown';
+  idempotencyKey: string;
+}
+
+/**
+ * Parses and normalizes a verified Razorpay webhook payload without trusting client state.
+ */
+export function parseRazorpayWebhookPayload(
+  payload: unknown,
+  headerEventId?: string,
+): NormalizedPaymentWebhookEvent {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Invalid webhook JSON payload.');
+  }
+  const obj = payload as Record<string, unknown>;
+  const eventType = typeof obj.event === 'string' ? obj.event : '';
+  const nested = obj.payload as Record<string, unknown> | undefined;
+  const paymentWrapper = nested?.payment as Record<string, unknown> | undefined;
+  const entity = paymentWrapper?.entity as Record<string, unknown> | undefined;
+
+  if (!eventType || !entity || typeof entity.id !== 'string') {
+    throw new Error('Missing required payment entity fields in webhook.');
+  }
+
+  const amountPaise = Number(entity.amount);
+  if (!Number.isInteger(amountPaise) || amountPaise <= 0) {
+    throw new Error('Webhook payment amount must be a positive integer in paise.');
+  }
+
+  const currency = typeof entity.currency === 'string' ? entity.currency : 'INR';
+  const rawStatus = typeof entity.status === 'string' ? entity.status : '';
+  const status: NormalizedPaymentWebhookEvent['status'] =
+    rawStatus === 'captured' || rawStatus === 'authorized' || rawStatus === 'failed' || rawStatus === 'refunded'
+      ? rawStatus
+      : 'unknown';
+
+  const eventId = (headerEventId || '').trim() || `${eventType}:${entity.id}`;
+  return {
+    provider: 'razorpay',
+    eventId,
+    eventType,
+    paymentId: entity.id,
+    orderId: typeof entity.order_id === 'string' ? entity.order_id : null,
+    amountPaise,
+    currency,
+    status,
+    idempotencyKey: `razorpay:${eventId}`,
+  };
+}
+
+export interface RuntimeEnvSummary {
+  port: number;
+  aiEnabled: boolean;
+  paymentWebhooksEnabled: boolean;
+  superAdminConfigured: boolean;
+}
+
+function isPlaceholderSecret(val: string | undefined): boolean {
+  const s = (val || '').trim();
+  if (!s) return true;
+  return /^(MY_|YOUR_|REPLACE_|CHANGEME|<)/i.test(s) || s.includes('...');
+}
+
+/**
+ * Validates server runtime configuration on startup (Directive §29) so enabled
+ * sensitive gates fail fast rather than running with missing or placeholder secrets.
+ */
+export function validateServerEnvConfig(env: Record<string, string | undefined>): RuntimeEnvSummary {
+  const port = Number(env.PORT || 3000);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid PORT: expected an integer between 1 and 65535.');
+  }
+
+  const aiEnabled = env.ENABLE_AI === 'true';
+  if (aiEnabled) {
+    if (isPlaceholderSecret(env.GEMINI_API_KEY) || !env.GEMINI_MODEL?.trim()) {
+      throw new Error('ENABLE_AI=true requires valid non-placeholder GEMINI_API_KEY and GEMINI_MODEL.');
+    }
+  }
+
+  const paymentWebhooksEnabled = env.ENABLE_PAYMENT_WEBHOOKS === 'true';
+  if (paymentWebhooksEnabled) {
+    const secret = (env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+    if (isPlaceholderSecret(secret) || secret.length < 16) {
+      throw new Error(
+        'ENABLE_PAYMENT_WEBHOOKS=true requires a valid non-placeholder RAZORPAY_WEBHOOK_SECRET (>= 16 chars).',
+      );
+    }
+  }
+
+  const superAdminConfigured = Boolean(
+    env.EDUYIELD_SUPER_ADMIN_UIDS &&
+      env.EDUYIELD_SUPER_ADMIN_UIDS.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean).length > 0,
+  );
+
+  return {
+    port,
+    aiEnabled,
+    paymentWebhooksEnabled,
+    superAdminConfigured,
+  };
+}

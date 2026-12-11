@@ -1,0 +1,2732 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type {
+  FeeAccountRecord,
+  Institute,
+  LeadRecord,
+  LeadStage,
+  OperatorTask,
+  PaymentMode,
+  ReconciliationStatus,
+  TaskStatus,
+  TimelineInteraction,
+} from './revenueLogic.ts';
+import { canContactParent, computeFeeDue, feeImportKey, parseAndDedupeCsv } from './revenueLogic.ts';
+import {
+  asPaise,
+  computeConcessionPatch,
+  computePaymentPatch,
+  feeReviewTask,
+  firstCallTask,
+  indiaDate,
+  indiaHour,
+  overdueDays,
+  validateFee,
+} from './pilotSafety.ts';
+import type { PlatformOrTenantRole, TenantMembership } from './rbac.ts';
+import type { NormalizedPaymentWebhookEvent } from './serverSecurity.ts';
+import type { TenantPersistenceAdapter, TenantStoreSnapshot } from './tenantPersistence.ts';
+import type { MessageTemplate } from './revenueLogic.ts';
+import {
+  defaultWorkflowRulesForInstitute,
+  evaluateWorkflowRules,
+  type WorkflowExecutionRecord,
+  type WorkflowRuleDefinition,
+} from './workflowEngine.ts';
+import type { ConsentSnapshot } from './commsEngine.ts';
+import {
+  allocatePaidToInstallments,
+  buildInstallmentSchedule,
+  type FeeInstallmentPlanItem,
+} from './installmentEngine.ts';
+
+export interface BranchRecord {
+  id: string;
+  instituteId: string;
+  name: string;
+  city: string;
+  workingHoursStartIst: number; // e.g. 8
+  workingHoursEndIst: number; // e.g. 21
+  createdAt: string;
+}
+
+export interface AcademicSessionRecord {
+  id: string;
+  instituteId: string;
+  label: string; // e.g. "2026-27"
+  startDate: string;
+  endDate: string;
+  active: boolean;
+}
+
+export interface ConsentRecord {
+  id: string;
+  instituteId: string;
+  guardianPhone: string;
+  guardianName: string;
+  whatsappOptIn: boolean;
+  smsOptIn: boolean;
+  voiceOptIn: boolean;
+  guardianVerifiedForMinor: boolean;
+  optOutChannels: Array<'WhatsApp' | 'SMS' | 'Call'>;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface StaffInvitation {
+  tokenHash: string;
+  id: string;
+  instituteId: string;
+  email: string;
+  role: PlatformOrTenantRole;
+  branchIds: string[];
+  linkedStudentIds?: string[];
+  invitedBy: string;
+  status: 'pending' | 'accepted' | 'revoked';
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface ServerPaymentReceipt {
+  id: string;
+  instituteId: string;
+  accountId: string;
+  amount: number;
+  mode: PaymentMode;
+  reference: string;
+  source: 'manual' | 'gateway_webhook';
+  verified: boolean;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  instituteId: string;
+  actorUserId: string;
+  actorRole: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface WorkflowEvaluationItem {
+  entityId: string;
+  entityType: 'lead' | 'fee';
+  studentName: string;
+  action: string;
+  channel: 'WhatsApp' | 'SMS' | 'Call';
+  blocked: boolean;
+  reasons: string[];
+}
+
+export interface ImpactSummary {
+  instituteId: string;
+  totalCollections: number;
+  verifiedGatewayCollections: number;
+  manualPendingCollections: number;
+  admissionsInView: number;
+  admittedCount: number;
+  recoveredSlaBreachLeads: number;
+  admittedRevenueEstimate: number;
+  note: string;
+}
+
+export interface ImportJobRecord {
+  id: string;
+  instituteId: string;
+  mode: 'leads' | 'fees';
+  importedIds: string[];
+  importedCount: number;
+  duplicateCount: number;
+  status: 'committed' | 'rolled_back';
+  createdAt: string;
+  createdBy: string;
+  rolledBackAt?: string;
+}
+
+export interface ParentSupportRequest {
+  id: string;
+  instituteId: string;
+  studentAccountId: string;
+  type: 'callback' | 'payment_plan' | 'dispute' | 'assistance';
+  message: string;
+  status: 'open' | 'resolved';
+  resolutionNote?: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface RefundRecord {
+  id: string;
+  instituteId: string;
+  accountId: string;
+  amount: number;
+  reason: string;
+  reference: string;
+  approvedBy: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface SupportTicketRecord {
+  id: string;
+  instituteId: string;
+  category: 'onboarding' | 'billing' | 'reconciliation' | 'technical' | 'compliance';
+  priority: 'Urgent' | 'High' | 'Normal';
+  status: 'open' | 'in_review' | 'resolved';
+  subject: string;
+  description: string;
+  resolutionNote?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TenantSubscriptionRecord {
+  instituteId: string;
+  planCode: 'PILOT_STARTER' | 'GROWTH_DESK' | 'ENTERPRISE_MULTI';
+  billingCycle: 'monthly' | 'quarterly' | 'annual';
+  retainerInr: number;
+  status: 'pilot' | 'active' | 'cancelled';
+  note: string;
+  updatedAt: string;
+}
+
+export interface PublicDemoRequest {
+  id: string;
+  contactName: string;
+  roleTitle: string;
+  institutionName: string;
+  city: string;
+  segment: Institute['segment'];
+  contactChannel: string;
+  monthlyEnquiries: string;
+  preferredDesk: Institute['deskMode'];
+  notes: string;
+  createdAt: string;
+}
+
+export type InstituteLifecycleStatus = 'active' | 'suspended' | 'offboarding';
+
+export interface PlatformAdminSummary {
+  totalInstitutes: number;
+  activeMemberships: number;
+  totalLeads: number;
+  totalFeeAccounts: number;
+  totalReceipts: number;
+  openSupportTickets: number;
+  demoRequestsCount: number;
+  institutes: Array<{
+    id: string;
+    name: string;
+    city: string;
+    segment: Institute['segment'];
+    accountStatus: InstituteLifecycleStatus;
+    openTickets: number;
+    subscriptionStatus: TenantSubscriptionRecord['status'];
+  }>;
+}
+
+export interface PersistedInstallmentPlan {
+  accountId: string;
+  instituteId: string;
+  count: number;
+  startDate: string;
+  intervalDays: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface PaymentIntentRecord {
+  id: string;
+  instituteId: string;
+  accountId: string;
+  amountPaise: number;
+  currency: 'INR';
+  status: 'initiated' | 'pending' | 'verified' | 'failed' | 'refunded' | 'reconciled';
+  provider: 'razorpay' | 'unconfigured';
+  receiptId?: string;
+  providerPaymentId?: string;
+  failureReason?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+}
+
+export interface CourseCatalogEntry {
+  id: string;
+  instituteId: string;
+  name: string;
+  batchCode: string;
+  annualFeeInr: number;
+  active: boolean;
+  createdAt: string;
+}
+
+export class TenantDataStore {
+  private institutes = new Map<string, Institute>();
+  private memberships = new Map<string, TenantMembership>(); // key: `${instituteId}:${userId}`
+  private invitations = new Map<string, StaffInvitation>(); // key: tokenHash
+  private branches = new Map<string, BranchRecord>();
+  private sessions = new Map<string, AcademicSessionRecord>();
+  private leads = new Map<string, LeadRecord>();
+  private feeAccounts = new Map<string, FeeAccountRecord>();
+  private payments = new Map<string, ServerPaymentReceipt>();
+  private webhookIdempotency = new Set<string>();
+  private tasks = new Map<string, OperatorTask>();
+  private interactions = new Map<string, TimelineInteraction>();
+  private consents = new Map<string, ConsentRecord>(); // key: `${instituteId}:${normalizedPhone}`
+  private outboundDailyCounts = new Map<string, number>(); // key: `${instituteId}:${phone}:${channel}:${indiaDate}`
+  private auditLogs: AuditLogEntry[] = [];
+  private importJobs = new Map<string, ImportJobRecord>();
+  private parentRequests = new Map<string, ParentSupportRequest>();
+  private refunds = new Map<string, RefundRecord>();
+  private workflowRules = new Map<string, WorkflowRuleDefinition>();
+  private workflowExecutions = new Map<string, WorkflowExecutionRecord>();
+  private supportTickets = new Map<string, SupportTicketRecord>();
+  private subscriptions = new Map<string, TenantSubscriptionRecord>();
+  private publicDemoRequests: PublicDemoRequest[] = [];
+  private installmentPlans = new Map<string, PersistedInstallmentPlan>();
+  private paymentIntents = new Map<string, PaymentIntentRecord>();
+  private courses = new Map<string, CourseCatalogEntry>();
+  private instituteStatuses = new Map<string, InstituteLifecycleStatus>();
+  private readonly persistence?: TenantPersistenceAdapter;
+
+  constructor(persistence?: TenantPersistenceAdapter) {
+    this.persistence = persistence;
+    const loaded = persistence?.load();
+    if (loaded) {
+      for (const inst of loaded.institutes) this.institutes.set(inst.id, inst);
+      for (const [k, v] of loaded.memberships) this.memberships.set(k, v);
+      for (const [k, v] of loaded.invitations) this.invitations.set(k, v);
+      for (const b of loaded.branches) this.branches.set(b.id, b);
+      for (const s of loaded.sessions) this.sessions.set(s.id, s);
+      for (const l of loaded.leads) this.leads.set(l.id, l);
+      for (const f of loaded.feeAccounts) this.feeAccounts.set(f.id, f);
+      for (const p of loaded.payments) this.payments.set(p.id, p);
+      for (const w of loaded.webhookIdempotency) this.webhookIdempotency.add(w);
+      for (const t of loaded.tasks) this.tasks.set(t.id, t);
+      for (const i of loaded.interactions) this.interactions.set(i.id, i);
+      for (const [k, c] of loaded.consents) this.consents.set(k, c);
+      for (const [k, n] of loaded.outboundDailyCounts) this.outboundDailyCounts.set(k, n);
+      this.auditLogs = [...loaded.auditLogs];
+      for (const j of loaded.importJobs ?? []) this.importJobs.set(j.id, j);
+      for (const r of loaded.parentRequests ?? []) this.parentRequests.set(r.id, r);
+      for (const rf of loaded.refunds ?? []) this.refunds.set(rf.id, rf);
+      for (const wf of loaded.workflowRules ?? []) this.workflowRules.set(wf.id, wf);
+      for (const we of loaded.workflowExecutions ?? []) this.workflowExecutions.set(we.idempotencyKey, we);
+      for (const st of loaded.supportTickets ?? []) this.supportTickets.set(st.id, st);
+      for (const [k, sub] of loaded.subscriptions ?? []) this.subscriptions.set(k, sub);
+      this.publicDemoRequests = [...(loaded.publicDemoRequests ?? [])];
+      for (const [k, plan] of loaded.installmentPlans ?? []) this.installmentPlans.set(k, plan);
+      for (const pi of loaded.paymentIntents ?? []) this.paymentIntents.set(pi.id, pi);
+      for (const c of loaded.courses ?? []) this.courses.set(c.id, c);
+      for (const [k, st] of loaded.instituteStatuses ?? []) this.instituteStatuses.set(k, st);
+    }
+  }
+
+  exportSnapshot(): TenantStoreSnapshot {
+    return {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      institutes: Array.from(this.institutes.values()),
+      memberships: Array.from(this.memberships.entries()),
+      invitations: Array.from(this.invitations.entries()),
+      branches: Array.from(this.branches.values()),
+      sessions: Array.from(this.sessions.values()),
+      leads: Array.from(this.leads.values()),
+      feeAccounts: Array.from(this.feeAccounts.values()),
+      payments: Array.from(this.payments.values()),
+      webhookIdempotency: Array.from(this.webhookIdempotency.values()),
+      tasks: Array.from(this.tasks.values()),
+      interactions: Array.from(this.interactions.values()),
+      consents: Array.from(this.consents.entries()),
+      outboundDailyCounts: Array.from(this.outboundDailyCounts.entries()),
+      auditLogs: this.auditLogs,
+      importJobs: Array.from(this.importJobs.values()),
+      parentRequests: Array.from(this.parentRequests.values()),
+      refunds: Array.from(this.refunds.values()),
+      workflowRules: Array.from(this.workflowRules.values()),
+      workflowExecutions: Array.from(this.workflowExecutions.values()),
+      supportTickets: Array.from(this.supportTickets.values()),
+      subscriptions: Array.from(this.subscriptions.entries()),
+      publicDemoRequests: this.publicDemoRequests,
+      installmentPlans: Array.from(this.installmentPlans.entries()),
+      paymentIntents: Array.from(this.paymentIntents.values()),
+      courses: Array.from(this.courses.values()),
+      instituteStatuses: Array.from(this.instituteStatuses.entries()),
+    };
+  }
+
+  private flush() {
+    if (!this.persistence) return;
+    this.persistence.save(this.exportSnapshot());
+  }
+
+  createVerifiedBackup(actorUserId: string, label = 'admin') {
+    if (!this.persistence?.createBackupSnapshot) {
+      throw new Error('Configured storage adapter does not support file-based backup snapshots.');
+    }
+    const meta = this.persistence.createBackupSnapshot(label, this.exportSnapshot());
+    this.logAudit({
+      instituteId: 'PLATFORM',
+      actorUserId,
+      actorRole: 'EduYield Super Administrator',
+      action: 'platform.backup_created',
+      targetType: 'snapshot',
+      targetId: meta.name,
+      summary: `Created verified SHA-256 snapshot backup (${meta.sizeBytes} bytes).`,
+    });
+    this.flush();
+    return {
+      name: meta.name,
+      sizeBytes: meta.sizeBytes,
+      sha256: meta.sha256,
+      savedAt: meta.savedAt,
+    };
+  }
+
+  listVerifiedBackups() {
+    if (!this.persistence?.listBackupSnapshots) return [];
+    return this.persistence.listBackupSnapshots().map((b) => ({
+      name: b.name,
+      sizeBytes: b.sizeBytes,
+      savedAt: b.savedAt,
+    }));
+  }
+
+  createInstitute(params: {
+    ownerUserId: string;
+    ownerEmail: string;
+    ownerName: string;
+    name: string;
+    city: string;
+    segment: Institute['segment'];
+    deskMode?: Institute['deskMode'];
+  }): { institute: Institute; membership: TenantMembership; branch: BranchRecord; session: AcademicSessionRecord } {
+    const cleanName = params.name.trim().slice(0, 140);
+    const cleanCity = params.city.trim().slice(0, 80);
+    if (cleanName.length < 2 || cleanCity.length < 2) {
+      throw new Error('Institute name and city must be at least 2 characters.');
+    }
+
+    const now = new Date().toISOString();
+    const id = `inst-${randomUUID()}`;
+    const institute: Institute = {
+      id,
+      name: cleanName,
+      city: cleanCity,
+      segment: params.segment,
+      deskMode: params.deskMode ?? 'both',
+      monthlyAdSpend: 0,
+      avgAdmissionValue: 0,
+      activeStudents: 0,
+      retainerFee: 0,
+      performanceRate: 0,
+    };
+    this.institutes.set(id, institute);
+
+    const membership: TenantMembership = {
+      id: `mem-${randomUUID()}`,
+      instituteId: id,
+      userId: params.ownerUserId,
+      email: params.ownerEmail.toLowerCase(),
+      displayName: params.ownerName.slice(0, 120) || 'Owner',
+      role: 'Institution Owner',
+      branchIds: [],
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.memberships.set(`${id}:${params.ownerUserId}`, membership);
+
+    const branch: BranchRecord = {
+      id: `br-${randomUUID()}`,
+      instituteId: id,
+      name: `${cleanCity} Main Campus`,
+      city: cleanCity,
+      workingHoursStartIst: 8,
+      workingHoursEndIst: 21,
+      createdAt: now,
+    };
+    this.branches.set(branch.id, branch);
+
+    const session: AcademicSessionRecord = {
+      id: `sess-${randomUUID()}`,
+      instituteId: id,
+      label: '2026-27',
+      startDate: '2026-04-01',
+      endDate: '2027-03-31',
+      active: true,
+    };
+    this.sessions.set(session.id, session);
+
+    this.logAudit({
+      instituteId: id,
+      actorUserId: params.ownerUserId,
+      actorRole: 'Institution Owner',
+      action: 'institute.created',
+      targetType: 'institute',
+      targetId: id,
+      summary: `Created institute ${cleanName} (${cleanCity}).`,
+    });
+    this.flush();
+
+    return { institute, membership, branch, session };
+  }
+
+  getInstitute(instituteId: string): Institute | undefined {
+    return this.institutes.get(instituteId);
+  }
+
+  listInstitutesForUser(userId: string): Array<{ institute: Institute; membership: TenantMembership }> {
+    const out: Array<{ institute: Institute; membership: TenantMembership }> = [];
+    for (const mem of this.memberships.values()) {
+      if (mem.userId === userId && mem.status === 'active') {
+        const inst = this.institutes.get(mem.instituteId);
+        if (inst) out.push({ institute: inst, membership: mem });
+      }
+    }
+    return out;
+  }
+
+  getMembership(instituteId: string, userId: string): TenantMembership | undefined {
+    return this.memberships.get(`${instituteId}:${userId}`);
+  }
+
+  listMemberships(instituteId: string): TenantMembership[] {
+    return Array.from(this.memberships.values()).filter((m) => m.instituteId === instituteId);
+  }
+
+  createInvitation(params: {
+    instituteId: string;
+    email: string;
+    role: PlatformOrTenantRole;
+    branchIds?: string[];
+    linkedStudentIds?: string[];
+    invitedBy: string;
+    actorRole: string;
+  }): { invitation: StaffInvitation; rawToken: string } {
+    const cleanEmail = params.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Valid staff email is required.');
+    }
+    if (params.role === 'EduYield Super Administrator') {
+      throw new Error('Super Administrator cannot be invited through tenant endpoints.');
+    }
+
+    const rawToken = randomUUID();
+    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+    const now = Date.now();
+    const invitation: StaffInvitation = {
+      id: `inv-${randomUUID()}`,
+      tokenHash,
+      instituteId: params.instituteId,
+      email: cleanEmail,
+      role: params.role,
+      branchIds: params.branchIds ?? [],
+      linkedStudentIds: params.linkedStudentIds,
+      invitedBy: params.invitedBy,
+      status: 'pending',
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 7 * 86400_000).toISOString(),
+    };
+    this.invitations.set(tokenHash, invitation);
+
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.invitedBy,
+      actorRole: params.actorRole,
+      action: 'staff.invited',
+      targetType: 'invitation',
+      targetId: invitation.id,
+      summary: `Invited ${cleanEmail} as ${params.role}.`,
+    });
+    this.flush();
+
+    return { invitation, rawToken };
+  }
+
+  acceptInvitation(params: {
+    rawToken: string;
+    userId: string;
+    userEmail: string;
+    displayName: string;
+  }): TenantMembership {
+    const tokenHash = createHash('sha256').update(params.rawToken.trim()).digest('hex');
+    const inv = this.invitations.get(tokenHash);
+    if (!inv || inv.status !== 'pending') {
+      throw new Error('Invitation is invalid or no longer active.');
+    }
+    if (Date.parse(inv.expiresAt) <= Date.now()) {
+      throw new Error('Invitation has expired.');
+    }
+    if (inv.email !== params.userEmail.trim().toLowerCase()) {
+      throw new Error('Signed-in email does not match the invited email.');
+    }
+
+    const now = new Date().toISOString();
+    const membership: TenantMembership = {
+      id: `mem-${randomUUID()}`,
+      instituteId: inv.instituteId,
+      userId: params.userId,
+      email: inv.email,
+      displayName: params.displayName.slice(0, 120) || inv.email,
+      role: inv.role,
+      branchIds: inv.branchIds,
+      linkedStudentIds: inv.linkedStudentIds,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    inv.status = 'accepted';
+    this.memberships.set(`${inv.instituteId}:${params.userId}`, membership);
+
+    this.logAudit({
+      instituteId: inv.instituteId,
+      actorUserId: params.userId,
+      actorRole: inv.role,
+      action: 'staff.accepted_invite',
+      targetType: 'membership',
+      targetId: membership.id,
+      summary: `Accepted role ${inv.role}.`,
+    });
+    this.flush();
+    return membership;
+  }
+
+  revokeMembership(params: {
+    instituteId: string;
+    targetUserId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): TenantMembership {
+    const key = `${params.instituteId}:${params.targetUserId}`;
+    const existing = this.memberships.get(key);
+    if (!existing) throw new Error('Membership not found.');
+    if (existing.role === 'Institution Owner' && existing.userId === params.actorUserId) {
+      throw new Error('Owner cannot self-revoke own ownership.');
+    }
+    existing.status = 'revoked';
+    existing.updatedAt = new Date().toISOString();
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'staff.revoked',
+      targetType: 'membership',
+      targetId: existing.id,
+      summary: `Revoked access for ${existing.email} (${existing.role}).`,
+    });
+    this.flush();
+    return existing;
+  }
+
+  updateMembership(params: {
+    instituteId: string;
+    targetUserId: string;
+    role: PlatformOrTenantRole;
+    branchIds?: string[];
+    actorUserId: string;
+    actorRole: string;
+  }): TenantMembership {
+    const key = `${params.instituteId}:${params.targetUserId}`;
+    const existing = this.memberships.get(key);
+    if (!existing) throw new Error('Membership not found.');
+    if (existing.status === 'revoked') {
+      throw new Error('Revoked membership cannot be updated; issue a fresh invite instead.');
+    }
+    if (params.role === 'EduYield Super Administrator') {
+      throw new Error('Cannot assign Super Administrator role at tenant level.');
+    }
+    if (
+      (existing.role === 'Institution Owner' || params.role === 'Institution Owner') &&
+      params.actorRole !== 'Institution Owner'
+    ) {
+      throw new Error('Only an Institution Owner can modify ownership roles.');
+    }
+    if (existing.userId === params.actorUserId && existing.role === 'Institution Owner' && params.role !== 'Institution Owner') {
+      throw new Error('Owner cannot demote self.');
+    }
+    const updated: TenantMembership = {
+      ...existing,
+      role: params.role,
+      branchIds: Array.isArray(params.branchIds) ? params.branchIds.slice(0, 50) : existing.branchIds,
+      updatedAt: new Date().toISOString(),
+    };
+    this.memberships.set(key, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'staff.membership_updated',
+      targetType: 'membership',
+      targetId: updated.id,
+      summary: `Updated ${updated.email} role -> ${updated.role} (${updated.branchIds.length} branch scope(s)).`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  addBranch(params: {
+    instituteId: string;
+    name: string;
+    city: string;
+    actorUserId: string;
+    actorRole: string;
+  }): BranchRecord {
+    const name = params.name.trim().slice(0, 100);
+    const city = params.city.trim().slice(0, 80);
+    if (name.length < 2 || city.length < 2) throw new Error('Valid branch name and city required.');
+    const branch: BranchRecord = {
+      id: `br-${randomUUID()}`,
+      instituteId: params.instituteId,
+      name,
+      city,
+      workingHoursStartIst: 8,
+      workingHoursEndIst: 21,
+      createdAt: new Date().toISOString(),
+    };
+    this.branches.set(branch.id, branch);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'branch.created',
+      targetType: 'branch',
+      targetId: branch.id,
+      summary: `Added branch ${name} (${city}).`,
+    });
+    this.flush();
+    return branch;
+  }
+
+  listBranches(instituteId: string): BranchRecord[] {
+    return Array.from(this.branches.values()).filter((b) => b.instituteId === instituteId);
+  }
+
+  listSessions(instituteId: string): AcademicSessionRecord[] {
+    return Array.from(this.sessions.values()).filter((s) => s.instituteId === instituteId);
+  }
+
+  addAcademicSession(params: {
+    instituteId: string;
+    label: string;
+    startDate: string;
+    endDate: string;
+    setActive?: boolean;
+    actorUserId: string;
+    actorRole: string;
+  }): AcademicSessionRecord {
+    const cleanLabel = params.label.trim().slice(0, 40);
+    if (cleanLabel.length < 3 || !/^\d{4}-\d{2}-\d{2}$/.test(params.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(params.endDate)) {
+      throw new Error('Academic session requires label and YYYY-MM-DD start/end dates.');
+    }
+    if (params.startDate >= params.endDate) {
+      throw new Error('Session end date must be after start date.');
+    }
+    const existing = this.listSessions(params.instituteId);
+    if (existing.some((s) => s.label.toLowerCase() === cleanLabel.toLowerCase())) {
+      throw new Error(`Academic session "${cleanLabel}" already exists.`);
+    }
+    const makeActive = params.setActive !== false;
+    if (makeActive) {
+      for (const s of existing) {
+        if (s.active) this.sessions.set(s.id, { ...s, active: false });
+      }
+    }
+    const session: AcademicSessionRecord = {
+      id: `sess-${randomUUID()}`,
+      instituteId: params.instituteId,
+      label: cleanLabel,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      active: makeActive,
+    };
+    this.sessions.set(session.id, session);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'session.created',
+      targetType: 'session',
+      targetId: session.id,
+      summary: `Created academic session ${session.label} (${session.startDate} to ${session.endDate}, active=${session.active}).`,
+    });
+    this.flush();
+    return session;
+  }
+
+  getInstituteStatus(instituteId: string): InstituteLifecycleStatus {
+    return this.instituteStatuses.get(instituteId) ?? 'active';
+  }
+
+  setInstituteStatus(params: {
+    instituteId: string;
+    status: InstituteLifecycleStatus;
+    reason: string;
+    actorUserId: string;
+  }): { instituteId: string; status: InstituteLifecycleStatus } {
+    if (!this.institutes.has(params.instituteId)) {
+      throw new Error('Institute not found.');
+    }
+    const cleanReason = params.reason.trim().slice(0, 240);
+    if (!cleanReason) throw new Error('Reason is required when changing institute lifecycle status.');
+    this.instituteStatuses.set(params.instituteId, params.status);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: 'EduYield Super Administrator',
+      action: 'platform.institute_status_updated',
+      targetType: 'institute',
+      targetId: params.instituteId,
+      summary: `Set institute lifecycle status -> ${params.status} (${cleanReason}).`,
+    });
+    this.flush();
+    return { instituteId: params.instituteId, status: params.status };
+  }
+
+  addLead(lead: Omit<LeadRecord, 'id' | 'createdAt'>, actorUserId: string, actorRole: string): LeadRecord {
+    if (!lead.studentName.trim() || !lead.guardianName.trim()) throw new Error('Student and guardian names required.');
+    const nowIso = new Date().toISOString();
+    const record: LeadRecord = {
+      ...lead,
+      id: `lead-${randomUUID()}`,
+      createdAt: nowIso,
+    };
+    this.leads.set(record.id, record);
+    const task = firstCallTask(record);
+    this.tasks.set(task.id, task);
+    const intId = `int-${randomUUID()}`;
+    this.interactions.set(intId, {
+      id: intId,
+      instituteId: record.instituteId,
+      entityId: record.id,
+      entityType: 'lead',
+      channel: 'Audit',
+      actor: actorRole,
+      outcome: 'Lead created',
+      summary: 'Manual 5-minute follow-up task created. No automated message sent.',
+      timestamp: nowIso,
+    });
+    this.logAudit({
+      instituteId: record.instituteId,
+      actorUserId,
+      actorRole,
+      action: 'lead.created',
+      targetType: 'lead',
+      targetId: record.id,
+      summary: `Lead created for ${record.courseInterest}.`,
+    });
+    this.flush();
+    return record;
+  }
+
+  listLeads(instituteId: string, branchIds?: string[]): LeadRecord[] {
+    return Array.from(this.leads.values()).filter((l) => {
+      if (l.instituteId !== instituteId) return false;
+      if (branchIds && branchIds.length > 0 && (!l.branchId || !branchIds.includes(l.branchId))) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  addFeeAccount(
+    acc: Omit<FeeAccountRecord, 'id'>,
+    actorUserId: string,
+    actorRole: string,
+  ): FeeAccountRecord {
+    if (asPaise(acc.paidAmount) + asPaise(acc.concessionAmount) > asPaise(acc.totalFee)) {
+      throw new Error('Paid plus concession cannot exceed total fee.');
+    }
+    const record: FeeAccountRecord = {
+      ...acc,
+      id: `fee-${randomUUID()}`,
+    };
+    this.feeAccounts.set(record.id, record);
+    this.logAudit({
+      instituteId: record.instituteId,
+      actorUserId,
+      actorRole,
+      action: 'fee_account.created',
+      targetType: 'feeAccount',
+      targetId: record.id,
+      summary: `Fee account opened for ${record.classBatch}.`,
+    });
+    this.flush();
+    return record;
+  }
+
+  listFeeAccounts(instituteId: string, studentIds?: string[], branchIds?: string[]): FeeAccountRecord[] {
+    return Array.from(this.feeAccounts.values()).filter((f) => {
+      if (f.instituteId !== instituteId) return false;
+      if (studentIds && !studentIds.includes(f.id)) return false;
+      if (branchIds && branchIds.length > 0 && (!f.branchId || !branchIds.includes(f.branchId))) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  recordPayment(params: {
+    instituteId: string;
+    accountId: string;
+    amount: number;
+    mode: PaymentMode;
+    reference: string;
+    source: 'manual' | 'gateway_webhook';
+    actorUserId: string;
+    actorRole: string;
+  }): { account: FeeAccountRecord; receipt: ServerPaymentReceipt } {
+    const account = this.feeAccounts.get(params.accountId);
+    if (!account || account.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    const normalizedRef = params.reference.trim().toUpperCase();
+    if (!normalizedRef || normalizedRef.length > 100) {
+      throw new Error('Valid payment reference is required.');
+    }
+    const receiptId = createHash('sha256')
+      .update(`${params.instituteId}|${normalizedRef}`)
+      .digest('hex');
+
+    if (this.payments.has(receiptId)) {
+      throw new Error('Duplicate payment reference.');
+    }
+
+    const patch = computePaymentPatch(account, params.amount, params.mode);
+    const updated: FeeAccountRecord = {
+      ...account,
+      ...patch,
+      reconciliationStatus: params.source === 'gateway_webhook' ? 'Matched' : 'Pending',
+    };
+    this.feeAccounts.set(account.id, updated);
+
+    const receipt: ServerPaymentReceipt = {
+      id: receiptId,
+      instituteId: params.instituteId,
+      accountId: account.id,
+      amount: params.amount,
+      mode: params.mode,
+      reference: normalizedRef,
+      source: params.source,
+      verified: params.source === 'gateway_webhook',
+      createdAt: new Date().toISOString(),
+      createdBy: params.actorUserId,
+    };
+    this.payments.set(receiptId, receipt);
+
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: params.source === 'gateway_webhook' ? 'payment.webhook_reconciled' : 'payment.manual_recorded',
+      targetType: 'feeAccount',
+      targetId: account.id,
+      summary: `Payment ${params.amount} INR (${params.mode}) ref ${normalizedRef}.`,
+    });
+    this.flush();
+
+    return { account: updated, receipt };
+  }
+
+  applyWebhookPayment(params: {
+    event: NormalizedPaymentWebhookEvent;
+    instituteId: string;
+    accountId: string;
+    intentId?: string;
+  }): { duplicate: boolean; receipt?: ServerPaymentReceipt; account?: FeeAccountRecord; intent?: PaymentIntentRecord } {
+    if (this.webhookIdempotency.has(params.event.idempotencyKey)) {
+      return { duplicate: true };
+    }
+    const existingIntent = params.intentId ? this.paymentIntents.get(params.intentId) : undefined;
+    const nowIso = new Date().toISOString();
+
+    if (params.event.status !== 'captured') {
+      let updatedIntent: PaymentIntentRecord | undefined;
+      if (existingIntent && existingIntent.instituteId === params.instituteId) {
+        updatedIntent = {
+          ...existingIntent,
+          status:
+            params.event.status === 'failed'
+              ? 'failed'
+              : params.event.status === 'refunded'
+                ? 'refunded'
+                : 'pending',
+          providerPaymentId: params.event.paymentId,
+          failureReason: params.event.status === 'failed' ? 'Gateway reported payment failure.' : undefined,
+          updatedAt: nowIso,
+        };
+        this.paymentIntents.set(existingIntent.id, updatedIntent);
+      }
+      this.webhookIdempotency.add(params.event.idempotencyKey);
+      this.flush();
+      return { duplicate: false, intent: updatedIntent };
+    }
+
+    const result = this.recordPayment({
+      instituteId: params.instituteId,
+      accountId: params.accountId,
+      amount: params.event.amountPaise / 100,
+      mode: 'Razorpay Link',
+      reference: params.event.paymentId,
+      source: 'gateway_webhook',
+      actorUserId: 'system:razorpay_webhook',
+      actorRole: 'System',
+    });
+
+    let updatedIntent: PaymentIntentRecord | undefined;
+    if (existingIntent && existingIntent.instituteId === params.instituteId) {
+      updatedIntent = {
+        ...existingIntent,
+        status: 'reconciled',
+        receiptId: result.receipt.id,
+        providerPaymentId: params.event.paymentId,
+        updatedAt: nowIso,
+      };
+      this.paymentIntents.set(existingIntent.id, updatedIntent);
+    }
+
+    this.webhookIdempotency.add(params.event.idempotencyKey);
+    this.flush();
+    return { duplicate: false, ...result, intent: updatedIntent };
+  }
+
+  approveConcession(params: {
+    instituteId: string;
+    accountId: string;
+    concessionAmount: number;
+    reason: string;
+    approver: string;
+    actorUserId: string;
+    actorRole: string;
+  }): FeeAccountRecord {
+    const account = this.feeAccounts.get(params.accountId);
+    if (!account || account.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    const patch = computeConcessionPatch(account, params.concessionAmount, params.reason, params.approver);
+    const updated: FeeAccountRecord = { ...account, ...patch };
+    this.feeAccounts.set(account.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'fee.concession_updated',
+      targetType: 'feeAccount',
+      targetId: account.id,
+      summary: `Concession ₹${patch.concessionAmount} approved by ${params.approver}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  upsertConsent(params: {
+    instituteId: string;
+    guardianPhone: string;
+    guardianName: string;
+    whatsappOptIn: boolean;
+    smsOptIn: boolean;
+    voiceOptIn: boolean;
+    guardianVerifiedForMinor: boolean;
+    optOutChannels?: Array<'WhatsApp' | 'SMS' | 'Call'>;
+    actorUserId: string;
+    actorRole: string;
+  }): ConsentRecord {
+    const digits = params.guardianPhone.replace(/\D/g, '').slice(-10);
+    if (digits.length !== 10) throw new Error('Valid 10-digit guardian phone required.');
+    const key = `${params.instituteId}:${digits}`;
+    const record: ConsentRecord = {
+      id: `cons-${digits}`,
+      instituteId: params.instituteId,
+      guardianPhone: digits,
+      guardianName: params.guardianName.trim().slice(0, 120),
+      whatsappOptIn: params.whatsappOptIn,
+      smsOptIn: params.smsOptIn,
+      voiceOptIn: params.voiceOptIn,
+      guardianVerifiedForMinor: params.guardianVerifiedForMinor,
+      optOutChannels: params.optOutChannels ?? [],
+      updatedAt: new Date().toISOString(),
+      updatedBy: params.actorUserId,
+    };
+    this.consents.set(key, record);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'privacy.consent_updated',
+      targetType: 'consent',
+      targetId: record.id,
+      summary: `Updated consent & opt-out preferences (minor consent verified: ${record.guardianVerifiedForMinor}).`,
+    });
+    this.flush();
+    return record;
+  }
+
+  listConsents(instituteId: string): ConsentRecord[] {
+    return Array.from(this.consents.values()).filter((c) => c.instituteId === instituteId);
+  }
+
+  evaluateOutboundWorkflowDryRun(
+    instituteId: string,
+    channel: 'WhatsApp' | 'SMS' | 'Call',
+    now = new Date(),
+  ): WorkflowEvaluationItem[] {
+    const localHour = indiaHour(now);
+    const dateKey = indiaDate(now);
+    const items: WorkflowEvaluationItem[] = [];
+
+    for (const acc of this.listFeeAccounts(instituteId)) {
+      const duePaise = asPaise(acc.totalFee) - asPaise(acc.concessionAmount) - asPaise(acc.paidAmount);
+      if (duePaise <= 0) continue;
+      const digits = acc.phone.replace(/\D/g, '').slice(-10);
+      const consent = this.consents.get(`${instituteId}:${digits}`);
+      const countToday = this.outboundDailyCounts.get(`${instituteId}:${digits}:${channel}:${dateKey}`) ?? 0;
+
+      const baseCheck = canContactParent({
+        holdSensitive: acc.holdSensitive,
+        localHour,
+        outboundCountTodayOnChannel: countToday,
+      });
+      const reasons = [...baseCheck.reasons];
+
+      if (consent?.optOutChannels.includes(channel)) {
+        reasons.push(`Guardian opted out of ${channel}.`);
+      }
+      if (!consent || (channel === 'WhatsApp' && !consent.whatsappOptIn) || (channel === 'SMS' && !consent.smsOptIn) || (channel === 'Call' && !consent.voiceOptIn)) {
+        reasons.push(`Missing recorded ${channel} opt-in consent.`);
+      }
+
+      items.push({
+        entityId: acc.id,
+        entityType: 'fee',
+        studentName: acc.studentName,
+        action: `Fee cadence (${acc.cadenceStage})`,
+        channel,
+        blocked: reasons.length > 0,
+        reasons,
+      });
+    }
+    return items;
+  }
+
+  buildImpactSummary(instituteId: string): ImpactSummary {
+    const fees = this.listFeeAccounts(instituteId);
+    const leads = this.listLeads(instituteId);
+    const receipts = Array.from(this.payments.values()).filter((p) => p.instituteId === instituteId);
+
+    const verifiedGatewayCollections = receipts
+      .filter((r) => r.verified)
+      .reduce((sum, r) => sum + r.amount, 0);
+    const manualPendingCollections = receipts
+      .filter((r) => !r.verified)
+      .reduce((sum, r) => sum + r.amount, 0);
+    const totalCollections = fees.reduce((sum, f) => sum + f.paidAmount, 0);
+
+    const admitted = leads.filter((l) => l.stage === 'Admitted');
+    const recoveredSlaBreachLeads = admitted.filter(
+      (l) => l.responseMinutes !== null && l.responseMinutes > 5,
+    ).length;
+
+    return {
+      instituteId,
+      totalCollections,
+      verifiedGatewayCollections,
+      manualPendingCollections,
+      admissionsInView: leads.length,
+      admittedCount: admitted.length,
+      recoveredSlaBreachLeads,
+      admittedRevenueEstimate: admitted.reduce((sum, l) => sum + l.feeValue, 0),
+      note: 'Associated ledger outcomes only; baseline comparison period and signed attribution rules required before claiming verified incremental revenue.',
+    };
+  }
+
+  exportDsarPackage(params: {
+    instituteId: string;
+    phone: string;
+    actorUserId: string;
+    actorRole: string;
+  }) {
+    const digits = params.phone.replace(/\D/g, '').slice(-10);
+    if (digits.length !== 10) throw new Error('Valid 10-digit phone required for DSAR lookup.');
+    const leads = this.listLeads(params.instituteId).filter(
+      (l) => l.phone.replace(/\D/g, '').slice(-10) === digits,
+    );
+    const feeAccounts = this.listFeeAccounts(params.instituteId).filter(
+      (f) => f.phone.replace(/\D/g, '').slice(-10) === digits,
+    );
+    const consent = this.consents.get(`${params.instituteId}:${digits}`) ?? null;
+
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'privacy.dsar_exported',
+      targetType: 'guardian_phone',
+      targetId: `***${digits.slice(-4)}`,
+      summary: `Exported DSAR record bundle (${leads.length} leads, ${feeAccounts.length} fee accounts).`,
+    });
+    this.flush();
+
+    return {
+      exportedAt: new Date().toISOString(),
+      instituteId: params.instituteId,
+      leads,
+      feeAccounts,
+      consent,
+    };
+  }
+
+  listReceipts(instituteId: string): ServerPaymentReceipt[] {
+    return Array.from(this.payments.values()).filter((p) => p.instituteId === instituteId);
+  }
+
+  listAuditLogs(instituteId: string): AuditLogEntry[] {
+    return this.auditLogs.filter((l) => l.instituteId === instituteId).slice().reverse();
+  }
+
+  advanceLeadStage(params: {
+    instituteId: string;
+    leadId: string;
+    nextStage: LeadStage;
+    note: string;
+    demoSlot?: string;
+    lostReason?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): LeadRecord {
+    const lead = this.leads.get(params.leadId);
+    if (!lead || lead.instituteId !== params.instituteId) {
+      throw new Error('Lead not found in tenant.');
+    }
+    if (lead.stage === 'Admitted' || lead.stage === 'Lost') {
+      throw new Error('Closed lead cannot be modified.');
+    }
+    if (params.nextStage === 'Lost' && !params.lostReason?.trim()) {
+      throw new Error('Lost-lead reason is required when marking a lead Lost.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const firstContact = params.nextStage === 'Contacted' && lead.firstContactedAt === null;
+    const updated: LeadRecord = {
+      ...lead,
+      stage: params.nextStage,
+      firstContactedAt: firstContact ? nowIso : lead.firstContactedAt,
+      responseMinutes: firstContact
+        ? Math.max(0, Math.ceil((Date.now() - Date.parse(lead.createdAt)) / 60000))
+        : lead.responseMinutes,
+      demoSlot: params.demoSlot?.trim().slice(0, 80) || lead.demoSlot,
+      lostReason:
+        params.nextStage === 'Lost' ? params.lostReason!.trim().slice(0, 120) : lead.lostReason,
+      lastNote: params.note.trim().slice(0, 600) || lead.lastNote,
+    };
+    this.leads.set(lead.id, updated);
+
+    const firstTask = firstContact ? this.tasks.get(`task-${lead.id}`) : undefined;
+    if (firstTask && firstTask.status === 'Pending') {
+      this.tasks.set(firstTask.id, {
+        ...firstTask,
+        status: 'Completed',
+        outcome: 'First contact logged',
+        notes: 'Contact logged via Admissions API.',
+      });
+    }
+
+    this.interactions.set(`int-${randomUUID()}`, {
+      id: `int-${randomUUID()}`,
+      instituteId: params.instituteId,
+      entityId: lead.id,
+      entityType: 'lead',
+      channel: 'Audit',
+      actor: params.actorUserId,
+      outcome: `Stage -> ${params.nextStage}`,
+      summary: updated.lastNote,
+      timestamp: nowIso,
+    });
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'lead.stage_updated',
+      targetType: 'lead',
+      targetId: lead.id,
+      summary: `Lead stage moved to ${params.nextStage}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  toggleFeeHold(params: {
+    instituteId: string;
+    accountId: string;
+    holdSensitive: boolean;
+    reason: string;
+    actorUserId: string;
+    actorRole: string;
+  }): FeeAccountRecord {
+    const acc = this.feeAccounts.get(params.accountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    if (params.holdSensitive && !params.reason.trim()) {
+      throw new Error('Hold reason is required.');
+    }
+    const updated: FeeAccountRecord = {
+      ...acc,
+      holdSensitive: params.holdSensitive,
+      holdReason: params.holdSensitive ? params.reason.trim().slice(0, 240) : null,
+      cadenceStage: params.holdSensitive
+        ? 'Hold'
+        : computeFeeDue(acc) === 0
+          ? 'Settled'
+          : 'Manual review',
+    };
+    this.feeAccounts.set(acc.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: params.holdSensitive ? 'fee.hold_enabled' : 'fee.hold_released',
+      targetType: 'feeAccount',
+      targetId: acc.id,
+      summary: params.holdSensitive
+        ? `Hold enabled: ${updated.holdReason}`
+        : 'Principal Hold released.',
+    });
+    this.flush();
+    return updated;
+  }
+
+  logFeePromise(params: {
+    instituteId: string;
+    accountId: string;
+    amount: number;
+    promiseDate: string;
+    actorUserId: string;
+    actorRole: string;
+  }): FeeAccountRecord {
+    const acc = this.feeAccounts.get(params.accountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    if (acc.holdSensitive) {
+      throw new Error('Account is on Principal Hold.');
+    }
+    const due = computeFeeDue(acc);
+    if (!Number.isFinite(params.amount) || params.amount <= 0 || params.amount > due) {
+      throw new Error('Promise amount must be positive and not exceed net due.');
+    }
+    if (params.promiseDate < indiaDate()) {
+      throw new Error('Promise date cannot be in the past.');
+    }
+    overdueDays(params.promiseDate);
+    const updated: FeeAccountRecord = {
+      ...acc,
+      promiseStatus: 'Active',
+      promiseAmount: params.amount,
+      promiseDate: params.promiseDate,
+    };
+    this.feeAccounts.set(acc.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'fee.promise_logged',
+      targetType: 'feeAccount',
+      targetId: acc.id,
+      summary: `Logged Promise-to-Pay ₹${params.amount} by ${params.promiseDate}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  updateReconciliationStatus(params: {
+    instituteId: string;
+    accountId: string;
+    status: ReconciliationStatus;
+    note: string;
+    actorUserId: string;
+    actorRole: string;
+  }): FeeAccountRecord {
+    const acc = this.feeAccounts.get(params.accountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    const note = params.note.trim().slice(0, 240);
+    if (!note) throw new Error('Verification note is required.');
+    const updated: FeeAccountRecord = { ...acc, reconciliationStatus: params.status };
+    this.feeAccounts.set(acc.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'fee.reconciliation_updated',
+      targetType: 'feeAccount',
+      targetId: acc.id,
+      summary: `Reconciliation set to ${params.status}: ${note}`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  importCsvBatch(params: {
+    instituteId: string;
+    mode: 'leads' | 'fees';
+    csvText: string;
+    avgAdmissionValue?: number;
+    actorUserId: string;
+    actorRole: string;
+  }): ImportJobRecord {
+    const existingKeys =
+      params.mode === 'leads'
+        ? this.listLeads(params.instituteId).map((l) => l.phone)
+        : this.listFeeAccounts(params.instituteId).map((f) =>
+            feeImportKey(f.phone, f.studentName, f.classBatch, f.dueDate),
+          );
+    const parsed = parseAndDedupeCsv(
+      params.csvText,
+      existingKeys,
+      params.avgAdmissionValue ?? 0,
+      params.mode,
+    );
+    if (parsed.rows.length > 100) {
+      throw new Error('Import at most 100 rows per job.');
+    }
+
+    const importedIds: string[] = [];
+    const nowIso = new Date().toISOString();
+    if (params.mode === 'leads') {
+      for (const r of parsed.rows) {
+        if (!r.student || !r.guardian || !r.phone) {
+          throw new Error('Lead CSV rows require student, guardian, and phone.');
+        }
+        const lead: LeadRecord = {
+          id: `lead-${randomUUID()}`,
+          instituteId: params.instituteId,
+          studentName: r.student.slice(0, 120),
+          guardianName: r.guardian.slice(0, 120),
+          phone: r.phone.slice(0, 24),
+          courseInterest: (r.course || 'General Batch').slice(0, 100),
+          source: (['Meta Ads', 'Google Ads', 'Walk-in QR', 'Missed Call', 'Referral', 'Scholarship Test'].includes(
+            r.source,
+          )
+            ? r.source
+            : 'Meta Ads') as LeadRecord['source'],
+          campaign: 'CSV Batch Import',
+          stage: 'New',
+          temperature: 'Warm',
+          decisionMaker: 'Parent',
+          assignedTo: 'Owner',
+          createdAt: nowIso,
+          firstContactedAt: null,
+          responseMinutes: null,
+          demoSlot: null,
+          feeValue: Number(r.value) || params.avgAdmissionValue || 0,
+          lostReason: null,
+          preferredLanguage: 'Hindi',
+          lastNote: 'Imported via server CSV batch.',
+        };
+        this.leads.set(lead.id, lead);
+        const task = firstCallTask(lead);
+        this.tasks.set(task.id, task);
+        importedIds.push(lead.id);
+      }
+    } else {
+      for (const r of parsed.rows) {
+        const total = Number(r.total);
+        const paid = Number(r.paid ?? 0);
+        if (!r.student || !r.guardian || !r.phone || !r.class || !r.due_date || !Number.isFinite(total) || total <= 0) {
+          throw new Error('Fee CSV rows require student, guardian, phone, class, total, paid, and due_date.');
+        }
+        const acc: FeeAccountRecord = {
+          id: `fee-${randomUUID()}`,
+          instituteId: params.instituteId,
+          studentName: r.student.slice(0, 120),
+          guardianName: r.guardian.slice(0, 120),
+          phone: r.phone.slice(0, 24),
+          classBatch: r.class.slice(0, 80),
+          termLabel: 'Imported Ledger',
+          totalFee: total,
+          concessionAmount: 0,
+          concessionReason: null,
+          concessionApprover: null,
+          paidAmount: Math.min(total, Math.max(0, paid)),
+          dueDate: r.due_date,
+          daysOverdue: 0,
+          paymentMode: 'UPI',
+          reconciliationStatus: 'Pending',
+          autoPayEnrolled: false,
+          holdSensitive: false,
+          holdReason: null,
+          promiseStatus: 'None',
+          promiseDate: null,
+          promiseAmount: null,
+          preferredLanguage: 'Hindi',
+          cadenceStage: paid >= total ? 'Settled' : 'Manual review',
+          lastOutboundAt: null,
+        };
+        acc.daysOverdue = computeFeeDue(acc) > 0 ? overdueDays(acc.dueDate) : 0;
+        validateFee(acc);
+        this.feeAccounts.set(acc.id, acc);
+        importedIds.push(acc.id);
+      }
+    }
+
+    const job: ImportJobRecord = {
+      id: `imp-${randomUUID()}`,
+      instituteId: params.instituteId,
+      mode: params.mode,
+      importedIds,
+      importedCount: importedIds.length,
+      duplicateCount: parsed.duplicateCount,
+      status: 'committed',
+      createdAt: nowIso,
+      createdBy: params.actorUserId,
+    };
+    this.importJobs.set(job.id, job);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'import.committed',
+      targetType: 'importJob',
+      targetId: job.id,
+      summary: `Imported ${job.importedCount} ${params.mode} (${job.duplicateCount} duplicates skipped).`,
+    });
+    this.flush();
+    return job;
+  }
+
+  rollbackImportJob(params: {
+    instituteId: string;
+    jobId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ImportJobRecord {
+    const job = this.importJobs.get(params.jobId);
+    if (!job || job.instituteId !== params.instituteId) {
+      throw new Error('Import job not found.');
+    }
+    if (job.status === 'rolled_back') {
+      throw new Error('Import job already rolled back.');
+    }
+    if (job.mode === 'fees') {
+      for (const feeId of job.importedIds) {
+        const hasReceipt = Array.from(this.payments.values()).some((p) => p.accountId === feeId);
+        if (hasReceipt) {
+          throw new Error('Cannot roll back import job containing accounts with recorded payment receipts.');
+        }
+      }
+      for (const feeId of job.importedIds) {
+        this.feeAccounts.delete(feeId);
+      }
+    } else {
+      for (const leadId of job.importedIds) {
+        this.leads.delete(leadId);
+        this.tasks.delete(`task-${leadId}`);
+      }
+    }
+
+    job.status = 'rolled_back';
+    job.rolledBackAt = new Date().toISOString();
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'import.rolled_back',
+      targetType: 'importJob',
+      targetId: job.id,
+      summary: `Rolled back ${job.importedCount} ${job.mode} records.`,
+    });
+    this.flush();
+    return job;
+  }
+
+  listImportJobs(instituteId: string): ImportJobRecord[] {
+    return Array.from(this.importJobs.values()).filter((j) => j.instituteId === instituteId);
+  }
+
+  listTasks(instituteId: string): OperatorTask[] {
+    return Array.from(this.tasks.values()).filter((t) => t.instituteId === instituteId);
+  }
+
+  listInteractions(instituteId: string): TimelineInteraction[] {
+    return Array.from(this.interactions.values())
+      .filter((i) => i.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  }
+
+  generateFeeReviewTasks(params: {
+    instituteId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): OperatorTask[] {
+    const created: OperatorTask[] = [];
+    for (const acc of this.listFeeAccounts(params.instituteId)) {
+      const task = feeReviewTask(acc);
+      if (task && !this.tasks.has(task.id)) {
+        this.tasks.set(task.id, task);
+        created.push(task);
+      }
+    }
+    if (created.length > 0) {
+      this.logAudit({
+        instituteId: params.instituteId,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        action: 'tasks.generated_fee_reviews',
+        targetType: 'institute',
+        targetId: params.instituteId,
+        summary: `Generated ${created.length} fee review tasks.`,
+      });
+      this.flush();
+    }
+    return created;
+  }
+
+  createManualTask(params: {
+    instituteId: string;
+    desk: 'admissions' | 'fees';
+    entityId?: string;
+    studentName: string;
+    contactName: string;
+    phone: string;
+    title: string;
+    channel: OperatorTask['channel'];
+    priority: OperatorTask['priority'];
+    assignee?: string;
+    dueAt?: string;
+    slaMinutes?: number;
+    preferredLanguage?: OperatorTask['preferredLanguage'];
+    notes?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): OperatorTask {
+    const title = params.title.trim().slice(0, 140);
+    const studentName = params.studentName.trim().slice(0, 120);
+    const contactName = params.contactName.trim().slice(0, 120) || 'Parent / Guardian';
+    const phone = params.phone.trim().slice(0, 24);
+    if (title.length < 3 || studentName.length < 2 || phone.replace(/\D/g, '').length < 10) {
+      throw new Error('Callback task requires a title, student name, and valid 10-digit phone.');
+    }
+    const entityId = params.entityId?.trim().slice(0, 128) || `manual-${randomUUID()}`;
+    const feeAcc = params.desk === 'fees' ? this.feeAccounts.get(entityId) : undefined;
+    const effectiveChannel = feeAcc?.holdSensitive ? 'Principal Review' : params.channel;
+
+    const dueAtIso =
+      params.dueAt && Number.isFinite(Date.parse(params.dueAt))
+        ? new Date(params.dueAt).toISOString()
+        : new Date(Date.now() + 60 * 60000).toISOString();
+    const slaMinutes = Math.max(5, Math.min(10080, Math.round(Number(params.slaMinutes ?? 60))));
+
+    const task: OperatorTask = {
+      id: `task-${randomUUID()}`,
+      instituteId: params.instituteId,
+      desk: params.desk,
+      entityId,
+      contactName,
+      studentName,
+      phone,
+      channel: effectiveChannel,
+      title,
+      assignee: (params.assignee || params.actorRole || 'Owner').trim().slice(0, 80),
+      dueAt: dueAtIso,
+      slaMinutes,
+      elapsedMinutes: 0,
+      status: 'Pending',
+      priority: params.priority,
+      outcome: null,
+      notes: (params.notes || 'Scheduled operator callback; no automated message dispatched.').trim().slice(0, 600),
+      preferredLanguage: params.preferredLanguage ?? 'Hindi',
+    };
+    this.tasks.set(task.id, task);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'task.manual_created',
+      targetType: 'task',
+      targetId: task.id,
+      summary: `Scheduled ${task.desk} callback task "${task.title}" (${task.priority}).`,
+    });
+    this.flush();
+    return task;
+  }
+
+  completeTask(params: {
+    instituteId: string;
+    taskId: string;
+    status: TaskStatus;
+    outcome: string;
+    notes: string;
+    flagHold?: boolean;
+    actorUserId: string;
+    actorRole: string;
+  }): OperatorTask {
+    const task = this.tasks.get(params.taskId);
+    if (!task || task.instituteId !== params.instituteId) {
+      throw new Error('Task not found in tenant.');
+    }
+    if (task.status === 'Completed') {
+      throw new Error('Completed task cannot be modified.');
+    }
+    const updated: OperatorTask = {
+      ...task,
+      status: params.status,
+      outcome: params.outcome.trim().slice(0, 120),
+      notes: params.notes.trim().slice(0, 600),
+    };
+    this.tasks.set(task.id, updated);
+
+    if (params.flagHold && task.desk === 'fees') {
+      const fee = this.feeAccounts.get(task.entityId);
+      if (fee && fee.instituteId === params.instituteId) {
+        this.feeAccounts.set(fee.id, {
+          ...fee,
+          holdSensitive: true,
+          holdReason: 'Hardship reported during operator call; Principal review required.',
+          cadenceStage: 'Hold',
+        });
+      }
+    }
+
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'task.completed',
+      targetType: 'task',
+      targetId: task.id,
+      summary: `Task marked ${updated.status}: ${updated.outcome}`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  createParentRequest(params: {
+    instituteId: string;
+    studentAccountId: string;
+    type: ParentSupportRequest['type'];
+    message: string;
+    actorUserId: string;
+  }): ParentSupportRequest {
+    const acc = this.feeAccounts.get(params.studentAccountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Student fee account not found.');
+    }
+    const cleanMsg = params.message.trim().slice(0, 600);
+    if (!cleanMsg) throw new Error('Request message is required.');
+
+    const req: ParentSupportRequest = {
+      id: `preq-${randomUUID()}`,
+      instituteId: params.instituteId,
+      studentAccountId: params.studentAccountId,
+      type: params.type,
+      message: cleanMsg,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+      createdBy: params.actorUserId,
+    };
+    this.parentRequests.set(req.id, req);
+
+    // Automatically place account on Principal Hold if guardian raises a formal payment dispute
+    if (params.type === 'dispute' && !acc.holdSensitive) {
+      this.feeAccounts.set(acc.id, {
+        ...acc,
+        holdSensitive: true,
+        holdReason: 'Guardian raised payment dispute via self-service portal.',
+        cadenceStage: 'Hold',
+      });
+    }
+
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: 'Parent',
+      action: 'parent.request_submitted',
+      targetType: 'feeAccount',
+      targetId: acc.id,
+      summary: `Parent submitted ${params.type} request.`,
+    });
+    this.flush();
+    return req;
+  }
+
+  listParentRequests(instituteId: string, studentIds?: string[]): ParentSupportRequest[] {
+    return Array.from(this.parentRequests.values()).filter((r) => {
+      if (r.instituteId !== instituteId) return false;
+      if (studentIds && !studentIds.includes(r.studentAccountId)) return false;
+      return true;
+    });
+  }
+
+  anonymizeDsarByPhone(params: {
+    instituteId: string;
+    phone: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { anonymizedLeads: number; clearedConsents: number; preservedFinancialAccounts: number } {
+    const digits = params.phone.replace(/\D/g, '').slice(-10);
+    if (digits.length !== 10) throw new Error('Valid 10-digit phone required.');
+
+    let anonymizedLeads = 0;
+    for (const [id, lead] of this.leads.entries()) {
+      if (
+        lead.instituteId === params.instituteId &&
+        lead.phone.replace(/\D/g, '').slice(-10) === digits
+      ) {
+        this.leads.set(id, {
+          ...lead,
+          studentName: '[REDACTED]',
+          guardianName: '[REDACTED]',
+          phone: '[REDACTED]',
+          lastNote: 'Anonymized under DSAR erasure workflow.',
+        });
+        anonymizedLeads++;
+      }
+    }
+
+    let clearedConsents = 0;
+    const consKey = `${params.instituteId}:${digits}`;
+    if (this.consents.has(consKey)) {
+      this.consents.delete(consKey);
+      clearedConsents++;
+    }
+
+    // Financial ledger records & immutable receipts are retained per Indian accounting rules, counted only.
+    const preservedFinancialAccounts = this.listFeeAccounts(params.instituteId).filter(
+      (f) => f.phone.replace(/\D/g, '').slice(-10) === digits,
+    ).length;
+
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'privacy.dsar_anonymized',
+      targetType: 'guardian_phone',
+      targetId: `***${digits.slice(-4)}`,
+      summary: `Anonymized ${anonymizedLeads} lead(s) & ${clearedConsents} consent record(s); preserved ${preservedFinancialAccounts} financial ledger(s) per retention boundary.`,
+    });
+    this.flush();
+
+    return { anonymizedLeads, clearedConsents, preservedFinancialAccounts };
+  }
+
+  addInteractionNote(params: {
+    instituteId: string;
+    entityId: string;
+    entityType: 'lead' | 'fee';
+    channel: TimelineInteraction['channel'];
+    outcome: string;
+    summary: string;
+    actorUserId: string;
+    actorRole: string;
+  }): TimelineInteraction {
+    const cleanSummary = params.summary.trim().slice(0, 600);
+    const cleanOutcome = params.outcome.trim().slice(0, 120) || 'Manual Note Logged';
+    if (!cleanSummary) {
+      throw new Error('Note summary is required.');
+    }
+    if (params.entityType === 'fee') {
+      const fee = this.feeAccounts.get(params.entityId);
+      if (!fee || fee.instituteId !== params.instituteId) {
+        throw new Error('Fee account not found in tenant.');
+      }
+    } else if (params.entityId !== 'campaign') {
+      const lead = this.leads.get(params.entityId);
+      if (!lead || lead.instituteId !== params.instituteId) {
+        throw new Error('Lead not found in tenant.');
+      }
+    }
+    const entry: TimelineInteraction = {
+      id: `int-${randomUUID()}`,
+      instituteId: params.instituteId,
+      entityId: params.entityId,
+      entityType: params.entityType,
+      channel: params.channel,
+      actor: params.actorRole,
+      outcome: cleanOutcome,
+      summary: cleanSummary,
+      timestamp: new Date().toISOString(),
+    };
+    this.interactions.set(entry.id, entry);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: `${params.entityType}.note_logged`,
+      targetType: params.entityType === 'fee' ? 'feeAccount' : 'lead',
+      targetId: params.entityId,
+      summary: `${cleanOutcome}: ${cleanSummary.slice(0, 160)}`,
+    });
+    this.flush();
+    return entry;
+  }
+
+  /**
+   * Records a tenant-scoped operator shift handover without attaching internal shift
+   * notes onto an arbitrary student's lead or fee timeline.
+   */
+  logShiftHandover(params: {
+    instituteId: string;
+    summary: string;
+    actorUserId: string;
+    actorRole: string;
+  }): TimelineInteraction {
+    if (!this.institutes.has(params.instituteId)) {
+      throw new Error('Institute not found.');
+    }
+    const cleanSummary = params.summary.trim().slice(0, 600);
+    if (cleanSummary.length < 3) {
+      throw new Error('Shift handover summary must be at least 3 characters.');
+    }
+    const entry: TimelineInteraction = {
+      id: `int-${randomUUID()}`,
+      instituteId: params.instituteId,
+      entityId: 'shift-handover',
+      entityType: 'lead',
+      channel: 'Audit',
+      actor: params.actorRole,
+      outcome: 'Shift Handover',
+      summary: cleanSummary,
+      timestamp: new Date().toISOString(),
+    };
+    this.interactions.set(entry.id, entry);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'shift.handover_logged',
+      targetType: 'task',
+      targetId: entry.id,
+      summary: cleanSummary.slice(0, 160),
+    });
+    this.flush();
+    return entry;
+  }
+
+  recordRefund(params: {
+    instituteId: string;
+    accountId: string;
+    amount: number;
+    reason: string;
+    reference: string;
+    approvedBy: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { account: FeeAccountRecord; refund: RefundRecord } {
+    const acc = this.feeAccounts.get(params.accountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    const cleanReason = params.reason.trim().slice(0, 200);
+    const cleanRef = params.reference.trim().toUpperCase().slice(0, 80);
+    const cleanApprover = params.approvedBy.trim().slice(0, 80) || params.actorRole;
+    if (!cleanReason || !cleanRef) {
+      throw new Error('Refund reason and reversal reference are required.');
+    }
+    const duplicateRef = Array.from(this.refunds.values()).some(
+      (r) => r.instituteId === params.instituteId && r.reference === cleanRef,
+    );
+    if (duplicateRef) {
+      throw new Error('Refund reference already recorded.');
+    }
+    const refundPaise = asPaise(params.amount);
+    const paidPaise = asPaise(acc.paidAmount);
+    if (refundPaise <= 0 || refundPaise > paidPaise) {
+      throw new Error('Refund amount must be positive and cannot exceed paid balance.');
+    }
+
+    const updatedPaid = (paidPaise - refundPaise) / 100;
+    const nextAccount: FeeAccountRecord = {
+      ...acc,
+      paidAmount: updatedPaid,
+      cadenceStage: acc.holdSensitive ? 'Hold' : 'Manual review',
+    };
+    nextAccount.daysOverdue = computeFeeDue(nextAccount) > 0 ? overdueDays(nextAccount.dueDate) : 0;
+    this.feeAccounts.set(acc.id, nextAccount);
+
+    const nowIso = new Date().toISOString();
+    const refund: RefundRecord = {
+      id: `ref-${randomUUID()}`,
+      instituteId: params.instituteId,
+      accountId: acc.id,
+      amount: refundPaise / 100,
+      reason: cleanReason,
+      reference: cleanRef,
+      approvedBy: cleanApprover,
+      createdAt: nowIso,
+      createdBy: params.actorUserId,
+    };
+    this.refunds.set(refund.id, refund);
+
+    const intId = `int-${randomUUID()}`;
+    this.interactions.set(intId, {
+      id: intId,
+      instituteId: params.instituteId,
+      entityId: acc.id,
+      entityType: 'fee',
+      channel: 'Payment',
+      actor: cleanApprover,
+      outcome: 'Refund recorded',
+      summary: `Reversed ₹${refund.amount} (Ref: ${cleanRef}) — ${cleanReason}`,
+      timestamp: nowIso,
+    });
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'fee.refund_recorded',
+      targetType: 'feeAccount',
+      targetId: acc.id,
+      summary: `Approved refund ₹${refund.amount} (${cleanRef}) by ${cleanApprover}.`,
+    });
+    this.flush();
+    return { account: nextAccount, refund };
+  }
+
+  listRefunds(instituteId: string): RefundRecord[] {
+    return Array.from(this.refunds.values()).filter((r) => r.instituteId === instituteId);
+  }
+
+  bulkAssignLeads(params: {
+    instituteId: string;
+    leadIds: string[];
+    assigneeName: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { updatedCount: number; leads: LeadRecord[] } {
+    const cleanAssignee = params.assigneeName.trim().slice(0, 80);
+    if (cleanAssignee.length < 2) throw new Error('Valid assignee name is required.');
+    const targetIds = new Set(params.leadIds.slice(0, 100));
+    const updatedLeads: LeadRecord[] = [];
+    for (const id of targetIds) {
+      const lead = this.leads.get(id);
+      if (!lead || lead.instituteId !== params.instituteId) continue;
+      if (lead.stage === 'Admitted' || lead.stage === 'Lost') continue;
+      const next: LeadRecord = { ...lead, assignedTo: cleanAssignee };
+      this.leads.set(id, next);
+      updatedLeads.push(next);
+    }
+    if (updatedLeads.length > 0) {
+      this.logAudit({
+        instituteId: params.instituteId,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        action: 'leads.bulk_assigned',
+        targetType: 'institute',
+        targetId: params.instituteId,
+        summary: `Assigned ${updatedLeads.length} lead(s) to ${cleanAssignee}.`,
+      });
+      this.flush();
+    }
+    return { updatedCount: updatedLeads.length, leads: updatedLeads };
+  }
+
+  resolveParentRequest(params: {
+    instituteId: string;
+    requestId: string;
+    resolutionNote: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ParentSupportRequest {
+    const existing = this.parentRequests.get(params.requestId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Parent support request not found.');
+    }
+    const cleanNote = params.resolutionNote.trim().slice(0, 400);
+    if (!cleanNote) throw new Error('Resolution note is required.');
+    const updated: ParentSupportRequest = {
+      ...existing,
+      status: 'resolved',
+      resolutionNote: cleanNote,
+    };
+    this.parentRequests.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'parent.request_resolved',
+      targetType: 'feeAccount',
+      targetId: existing.studentAccountId,
+      summary: `Resolved guardian ${existing.type} request: ${cleanNote.slice(0, 140)}`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  listWorkflowRules(instituteId: string): WorkflowRuleDefinition[] {
+    const custom = Array.from(this.workflowRules.values()).filter((r) => r.instituteId === instituteId);
+    if (custom.length > 0) return custom;
+    return defaultWorkflowRulesForInstitute(instituteId);
+  }
+
+  listWorkflowExecutions(instituteId: string): WorkflowExecutionRecord[] {
+    return Array.from(this.workflowExecutions.values())
+      .filter((e) => e.instituteId === instituteId)
+      .sort((a, b) => b.executedAt.localeCompare(a.executedAt));
+  }
+
+  upsertWorkflowRule(params: {
+    instituteId: string;
+    id?: string;
+    name: string;
+    trigger: WorkflowRuleDefinition['trigger'];
+    channel: WorkflowRuleDefinition['channel'];
+    actionType: WorkflowRuleDefinition['actionType'];
+    enabled: boolean;
+    cooldownHours?: number;
+    actorUserId: string;
+    actorRole: string;
+  }): WorkflowRuleDefinition {
+    const cleanName = params.name.trim().slice(0, 120);
+    if (cleanName.length < 3) throw new Error('Workflow rule name must be at least 3 characters.');
+    if (!Array.from(this.workflowRules.values()).some((r) => r.instituteId === params.instituteId)) {
+      for (const seed of defaultWorkflowRulesForInstitute(params.instituteId)) {
+        this.workflowRules.set(seed.id, seed);
+      }
+    }
+    const id = params.id && this.workflowRules.get(params.id)?.instituteId === params.instituteId
+      ? params.id
+      : `wf-${randomUUID()}`;
+    const rule: WorkflowRuleDefinition = {
+      id,
+      instituteId: params.instituteId,
+      name: cleanName,
+      trigger: params.trigger,
+      channel: params.channel,
+      actionType: params.actionType,
+      enabled: Boolean(params.enabled),
+      dryRunOnly: true,
+      cooldownHours: Math.max(1, Math.min(168, Number(params.cooldownHours ?? 24))),
+      maxRetries: 3,
+    };
+    this.workflowRules.set(id, rule);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'workflow.rule_saved',
+      targetType: 'workflowRule',
+      targetId: id,
+      summary: `${rule.enabled ? 'Enabled' : 'Paused'} workflow "${rule.name}" (${rule.trigger}).`,
+    });
+    this.flush();
+    return rule;
+  }
+
+  runWorkflowEngineDryRun(params: {
+    instituteId: string;
+    templates?: MessageTemplate[];
+    now?: Date;
+    actorUserId: string;
+    actorRole: string;
+  }): WorkflowExecutionRecord[] {
+    const consentsByPhone = new Map<string, ConsentSnapshot>();
+    for (const c of this.listConsents(params.instituteId)) {
+      const digits = c.guardianPhone.replace(/\D/g, '').slice(-10);
+      consentsByPhone.set(digits, {
+        whatsappOptIn: c.whatsappOptIn,
+        smsOptIn: c.smsOptIn,
+        voiceOptIn: c.voiceOptIn,
+        guardianVerifiedForMinor: c.guardianVerifiedForMinor,
+        optOutChannels: c.optOutChannels,
+      });
+    }
+    const existingKeys = new Set<string>();
+    for (const exec of this.workflowExecutions.values()) {
+      if (exec.instituteId === params.instituteId) {
+        existingKeys.add(exec.idempotencyKey);
+      }
+    }
+    const dailyCounts = new Map<string, number>();
+    const prefix = `${params.instituteId}:`;
+    for (const [k, count] of this.outboundDailyCounts.entries()) {
+      if (k.startsWith(prefix)) {
+        dailyCounts.set(k.slice(prefix.length), count);
+      }
+    }
+    const results = evaluateWorkflowRules({
+      instituteId: params.instituteId,
+      rules: this.listWorkflowRules(params.instituteId),
+      leads: this.listLeads(params.instituteId),
+      feeAccounts: this.listFeeAccounts(params.instituteId),
+      consentsByPhone,
+      templates: params.templates ?? [],
+      existingExecutionKeys: existingKeys,
+      dailyChannelCounts: dailyCounts,
+      now: params.now,
+      providerConfigured: false,
+    });
+    for (const r of results) {
+      if (r.status !== 'duplicate_skipped') {
+        this.workflowExecutions.set(r.idempotencyKey, r);
+      }
+    }
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'workflow.dry_run_executed',
+      targetType: 'institute',
+      targetId: params.instituteId,
+      summary: `Evaluated ${results.length} workflow trigger item(s) in dry-run mode.`,
+    });
+    this.flush();
+    return results;
+  }
+
+  createSupportTicket(params: {
+    instituteId: string;
+    category: SupportTicketRecord['category'];
+    priority: SupportTicketRecord['priority'];
+    subject: string;
+    description: string;
+    actorUserId: string;
+    actorRole: string;
+  }): SupportTicketRecord {
+    const subject = params.subject.trim().slice(0, 160);
+    const description = params.description.trim().slice(0, 1000);
+    if (subject.length < 3 || description.length < 5) {
+      throw new Error('Ticket subject and description are required.');
+    }
+    const now = new Date().toISOString();
+    const ticket: SupportTicketRecord = {
+      id: `tkt-${randomUUID()}`,
+      instituteId: params.instituteId,
+      category: params.category,
+      priority: params.priority,
+      status: 'open',
+      subject,
+      description,
+      createdBy: params.actorUserId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.supportTickets.set(ticket.id, ticket);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'support.ticket_created',
+      targetType: 'supportTicket',
+      targetId: ticket.id,
+      summary: `Opened ${ticket.priority} ${ticket.category} support ticket: ${ticket.subject}`,
+    });
+    this.flush();
+    return ticket;
+  }
+
+  listSupportTickets(instituteId: string): SupportTicketRecord[] {
+    return Array.from(this.supportTickets.values())
+      .filter((t) => t.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  resolveSupportTicket(params: {
+    instituteId: string;
+    ticketId: string;
+    status: SupportTicketRecord['status'];
+    resolutionNote: string;
+    actorUserId: string;
+    actorRole: string;
+  }): SupportTicketRecord {
+    const existing = this.supportTickets.get(params.ticketId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Support ticket not found.');
+    }
+    const updated: SupportTicketRecord = {
+      ...existing,
+      status: params.status,
+      resolutionNote: params.resolutionNote.trim().slice(0, 400) || existing.resolutionNote,
+      updatedAt: new Date().toISOString(),
+    };
+    this.supportTickets.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'support.ticket_updated',
+      targetType: 'supportTicket',
+      targetId: existing.id,
+      summary: `Support ticket set to ${updated.status}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  getSubscription(instituteId: string): TenantSubscriptionRecord {
+    const existing = this.subscriptions.get(instituteId);
+    if (existing) return existing;
+    const inst = this.institutes.get(instituteId);
+    return {
+      instituteId,
+      planCode: 'PILOT_STARTER',
+      billingCycle: 'monthly',
+      retainerInr: inst?.retainerFee ?? 0,
+      status: 'pilot',
+      note: 'Controlled pilot status; commercial invoicing & GST schedules require signed MSA/order form.',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  updateSubscriptionPlan(params: {
+    instituteId: string;
+    planCode: TenantSubscriptionRecord['planCode'];
+    billingCycle: TenantSubscriptionRecord['billingCycle'];
+    retainerInr: number;
+    status: TenantSubscriptionRecord['status'];
+    note?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): TenantSubscriptionRecord {
+    const retainer = Math.max(0, Math.round(Number(params.retainerInr || 0)));
+    const record: TenantSubscriptionRecord = {
+      instituteId: params.instituteId,
+      planCode: params.planCode,
+      billingCycle: params.billingCycle,
+      retainerInr: retainer,
+      status: params.status,
+      note:
+        params.note?.trim().slice(0, 240) ||
+        'Service plan separated strictly from student tuition fee collections.',
+      updatedAt: new Date().toISOString(),
+    };
+    this.subscriptions.set(params.instituteId, record);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'billing.subscription_updated',
+      targetType: 'institute',
+      targetId: params.instituteId,
+      summary: `Updated EduYield service subscription to ${record.planCode} (${record.status}).`,
+    });
+    this.flush();
+    return record;
+  }
+
+  submitPublicDemoRequest(params: {
+    contactName: string;
+    roleTitle: string;
+    institutionName: string;
+    city: string;
+    segment: Institute['segment'];
+    contactChannel: string;
+    monthlyEnquiries: string;
+    preferredDesk: Institute['deskMode'];
+    notes?: string;
+  }): PublicDemoRequest {
+    const contactName = params.contactName.trim().slice(0, 120);
+    const institutionName = params.institutionName.trim().slice(0, 140);
+    const city = params.city.trim().slice(0, 80);
+    const contactChannel = params.contactChannel.trim().slice(0, 160);
+    if (contactName.length < 2 || institutionName.length < 2 || city.length < 2 || contactChannel.length < 5) {
+      throw new Error('Contact name, institution name, city, and work email or phone are required.');
+    }
+    const req: PublicDemoRequest = {
+      id: `demo-${randomUUID()}`,
+      contactName,
+      roleTitle: params.roleTitle.trim().slice(0, 80) || 'Decision Maker',
+      institutionName,
+      city,
+      segment: params.segment,
+      contactChannel,
+      monthlyEnquiries: params.monthlyEnquiries.trim().slice(0, 60) || 'Unspecified',
+      preferredDesk: params.preferredDesk,
+      notes: (params.notes ?? '').trim().slice(0, 500),
+      createdAt: new Date().toISOString(),
+    };
+    this.publicDemoRequests.push(req);
+    if (this.publicDemoRequests.length > 500) {
+      this.publicDemoRequests.shift();
+    }
+    this.flush();
+    return req;
+  }
+
+  listPublicDemoRequests(): PublicDemoRequest[] {
+    return [...this.publicDemoRequests].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  getPlatformAdminSummary(actorUserId: string): PlatformAdminSummary {
+    const institutes = Array.from(this.institutes.values()).map((inst) => ({
+      id: inst.id,
+      name: inst.name,
+      city: inst.city,
+      segment: inst.segment,
+      accountStatus: this.getInstituteStatus(inst.id),
+      openTickets: this.listSupportTickets(inst.id).filter((t) => t.status !== 'resolved').length,
+      subscriptionStatus: this.getSubscription(inst.id).status,
+    }));
+    const activeMemberships = Array.from(this.memberships.values()).filter((m) => m.status === 'active').length;
+    const openSupportTickets = Array.from(this.supportTickets.values()).filter(
+      (t) => t.status !== 'resolved',
+    ).length;
+
+    if (institutes[0]) {
+      this.logAudit({
+        instituteId: institutes[0].id,
+        actorUserId,
+        actorRole: 'EduYield Super Administrator',
+        action: 'platform.admin_summary_viewed',
+        targetType: 'platform',
+        targetId: 'global',
+        summary: 'Super Administrator inspected aggregate PII-free platform summary.',
+      });
+      this.flush();
+    }
+
+    return {
+      totalInstitutes: institutes.length,
+      activeMemberships,
+      totalLeads: this.leads.size,
+      totalFeeAccounts: this.feeAccounts.size,
+      totalReceipts: this.payments.size,
+      openSupportTickets,
+      demoRequestsCount: this.publicDemoRequests.length,
+      institutes,
+    };
+  }
+
+  getParentCommunicationPreferences(instituteId: string, studentAccountId: string): ConsentRecord {
+    const acc = this.feeAccounts.get(studentAccountId);
+    if (!acc || acc.instituteId !== instituteId) {
+      throw new Error('Student fee account not found.');
+    }
+    const digits = acc.phone.replace(/\D/g, '').slice(-10);
+    const existing = this.consents.get(`${instituteId}:${digits}`);
+    if (existing) return existing;
+    return {
+      id: `cons-default-${digits}`,
+      instituteId,
+      guardianPhone: digits,
+      guardianName: acc.guardianName,
+      whatsappOptIn: false,
+      smsOptIn: false,
+      voiceOptIn: false,
+      guardianVerifiedForMinor: false,
+      optOutChannels: [],
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'default',
+    };
+  }
+
+  updateParentCommunicationPreferences(params: {
+    instituteId: string;
+    studentAccountId: string;
+    whatsappOptIn: boolean;
+    smsOptIn: boolean;
+    voiceOptIn: boolean;
+    actorUserId: string;
+  }): ConsentRecord {
+    const acc = this.feeAccounts.get(params.studentAccountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Student fee account not found.');
+    }
+    const digits = acc.phone.replace(/\D/g, '').slice(-10);
+    if (digits.length !== 10) {
+      throw new Error('Valid 10-digit guardian phone required on account.');
+    }
+    const optOutChannels: Array<'WhatsApp' | 'SMS' | 'Call'> = [];
+    if (!params.whatsappOptIn) optOutChannels.push('WhatsApp');
+    if (!params.smsOptIn) optOutChannels.push('SMS');
+    if (!params.voiceOptIn) optOutChannels.push('Call');
+
+    const record = this.upsertConsent({
+      instituteId: params.instituteId,
+      guardianPhone: digits,
+      guardianName: acc.guardianName,
+      whatsappOptIn: params.whatsappOptIn,
+      smsOptIn: params.smsOptIn,
+      voiceOptIn: params.voiceOptIn,
+      guardianVerifiedForMinor: true,
+      optOutChannels,
+      actorUserId: params.actorUserId,
+      actorRole: 'Parent',
+    });
+    return record;
+  }
+
+  saveInstallmentPlan(params: {
+    instituteId: string;
+    accountId: string;
+    count: number;
+    startDate: string;
+    intervalDays?: number;
+    actorUserId: string;
+    actorRole: string;
+  }): { plan: PersistedInstallmentPlan; items: FeeInstallmentPlanItem[] } {
+    const acc = this.feeAccounts.get(params.accountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    const schedule = buildInstallmentSchedule({
+      totalFee: acc.totalFee,
+      concessionAmount: acc.concessionAmount,
+      count: params.count,
+      startDate: params.startDate,
+      intervalDays: params.intervalDays,
+    });
+    const plan: PersistedInstallmentPlan = {
+      accountId: acc.id,
+      instituteId: params.instituteId,
+      count: schedule.length,
+      startDate: params.startDate,
+      intervalDays: params.intervalDays ?? 30,
+      updatedAt: new Date().toISOString(),
+      updatedBy: params.actorUserId,
+    };
+    this.installmentPlans.set(acc.id, plan);
+    const items = allocatePaidToInstallments({ schedule, paidAmount: acc.paidAmount });
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'fee.installment_plan_saved',
+      targetType: 'feeAccount',
+      targetId: acc.id,
+      summary: `Saved ${plan.count}-installment fee schedule starting ${plan.startDate}.`,
+    });
+    this.flush();
+    return { plan, items };
+  }
+
+  getInstallmentScheduleForAccount(
+    instituteId: string,
+    accountId: string,
+  ): { plan: PersistedInstallmentPlan | null; items: FeeInstallmentPlanItem[] } {
+    const acc = this.feeAccounts.get(accountId);
+    if (!acc || acc.instituteId !== instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    const existing = this.installmentPlans.get(acc.id) ?? null;
+    if (!existing) {
+      const schedule = buildInstallmentSchedule({
+        totalFee: acc.totalFee,
+        concessionAmount: acc.concessionAmount,
+        count: 1,
+        startDate: acc.dueDate,
+      });
+      return {
+        plan: null,
+        items: allocatePaidToInstallments({ schedule, paidAmount: acc.paidAmount }),
+      };
+    }
+    const schedule = buildInstallmentSchedule({
+      totalFee: acc.totalFee,
+      concessionAmount: acc.concessionAmount,
+      count: existing.count,
+      startDate: existing.startDate,
+      intervalDays: existing.intervalDays,
+    });
+    return {
+      plan: existing,
+      items: allocatePaidToInstallments({ schedule, paidAmount: acc.paidAmount }),
+    };
+  }
+
+  exportInstitutionArchive(params: { instituteId: string; actorUserId: string; actorRole: string }) {
+    const institute = this.institutes.get(params.instituteId);
+    if (!institute) throw new Error('Institute not found.');
+    const members = this.listMemberships(params.instituteId).map((m) => ({
+      id: m.id,
+      userId: m.userId,
+      email: m.email,
+      displayName: m.displayName,
+      role: m.role,
+      status: m.status,
+      branchIds: m.branchIds,
+      createdAt: m.createdAt,
+    }));
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      institute,
+      branches: this.listBranches(params.instituteId),
+      sessions: this.listSessions(params.instituteId),
+      members,
+      leads: this.listLeads(params.instituteId),
+      feeAccounts: this.listFeeAccounts(params.instituteId),
+      payments: this.listReceipts(params.instituteId),
+      refunds: this.listRefunds(params.instituteId),
+      installmentPlans: Array.from(this.installmentPlans.values()).filter(
+        (p) => p.instituteId === params.instituteId,
+      ),
+      tasks: this.listTasks(params.instituteId),
+      interactions: this.listInteractions(params.instituteId),
+      consents: this.listConsents(params.instituteId),
+      parentRequests: this.listParentRequests(params.instituteId),
+      supportTickets: this.listSupportTickets(params.instituteId),
+      subscription: this.getSubscription(params.instituteId),
+      auditLogs: this.listAuditLogs(params.instituteId),
+    };
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'tenant.full_archive_exported',
+      targetType: 'institute',
+      targetId: params.instituteId,
+      summary: `Exported complete portable institution JSON archive (${payload.leads.length} leads, ${payload.feeAccounts.length} fee accounts).`,
+    });
+    this.flush();
+    return payload;
+  }
+
+  createPaymentIntent(params: {
+    instituteId: string;
+    accountId: string;
+    amount: number;
+    providerConfigured?: boolean;
+    actorUserId: string;
+    actorRole: string;
+  }): PaymentIntentRecord {
+    const acc = this.feeAccounts.get(params.accountId);
+    if (!acc || acc.instituteId !== params.instituteId) {
+      throw new Error('Fee account not found in tenant.');
+    }
+    const amountPaise = asPaise(params.amount);
+    const duePaise = asPaise(computeFeeDue(acc));
+    if (amountPaise <= 0 || amountPaise > duePaise) {
+      throw new Error('Payment intent amount must be positive and not exceed net fee due.');
+    }
+    const now = new Date().toISOString();
+    const intent: PaymentIntentRecord = {
+      id: `pint-${randomUUID()}`,
+      instituteId: params.instituteId,
+      accountId: acc.id,
+      amountPaise,
+      currency: 'INR',
+      status: 'initiated',
+      provider: params.providerConfigured ? 'razorpay' : 'unconfigured',
+      createdAt: now,
+      updatedAt: now,
+      createdBy: params.actorUserId,
+    };
+    this.paymentIntents.set(intent.id, intent);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'fee.payment_intent_initiated',
+      targetType: 'feeAccount',
+      targetId: acc.id,
+      summary: `Initiated unverified payment intent ₹${amountPaise / 100} (${intent.provider}).`,
+    });
+    this.flush();
+    return intent;
+  }
+
+  listPaymentIntents(instituteId: string): PaymentIntentRecord[] {
+    return Array.from(this.paymentIntents.values()).filter((i) => i.instituteId === instituteId);
+  }
+
+  addCourse(params: {
+    instituteId: string;
+    name: string;
+    batchCode: string;
+    annualFeeInr: number;
+    actorUserId: string;
+    actorRole: string;
+  }): CourseCatalogEntry {
+    const cleanName = params.name.trim().slice(0, 120);
+    const cleanBatch = params.batchCode.trim().slice(0, 60);
+    const annualFeeInr = Math.max(0, Math.round(Number(params.annualFeeInr || 0)));
+    if (cleanName.length < 2) throw new Error('Course name must be at least 2 characters.');
+    const course: CourseCatalogEntry = {
+      id: `crs-${randomUUID()}`,
+      instituteId: params.instituteId,
+      name: cleanName,
+      batchCode: cleanBatch || 'DEFAULT',
+      annualFeeInr,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    this.courses.set(course.id, course);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'course.created',
+      targetType: 'course',
+      targetId: course.id,
+      summary: `Added course catalog item ${course.name} (₹${course.annualFeeInr}).`,
+    });
+    this.flush();
+    return course;
+  }
+
+  listCourses(instituteId: string): CourseCatalogEntry[] {
+    return Array.from(this.courses.values()).filter((c) => c.instituteId === instituteId);
+  }
+
+  runRetentionSweep(params: {
+    instituteId: string;
+    olderThanDays: number;
+    dryRun: boolean;
+    now?: Date;
+    actorUserId: string;
+    actorRole: string;
+  }): {
+    dryRun: boolean;
+    olderThanDays: number;
+    eligibleLeadsCount: number;
+    affectedLeadIds: string[];
+    preservedFinancialAccounts: number;
+  } {
+    const days = Math.trunc(params.olderThanDays);
+    if (!Number.isFinite(days) || days < 30 || days > 3650) {
+      throw new Error('Retention threshold must be between 30 and 3650 days.');
+    }
+    const cutoffMs = (params.now ?? new Date()).getTime() - days * 86400000;
+    const eligible = this.listLeads(params.instituteId).filter(
+      (lead) =>
+        (lead.stage === 'Lost' || lead.stage === 'Nurture') &&
+        lead.studentName !== '[REDACTED]' &&
+        Date.parse(lead.createdAt) < cutoffMs,
+    );
+    const preservedFinancialAccounts = this.listFeeAccounts(params.instituteId).length;
+
+    if (!params.dryRun && eligible.length > 0) {
+      for (const lead of eligible) {
+        this.leads.set(lead.id, {
+          ...lead,
+          studentName: '[REDACTED]',
+          guardianName: '[REDACTED]',
+          phone: '[REDACTED]',
+          lastNote: `Anonymized by ${days}-day DPDP retention sweep.`,
+        });
+      }
+      this.logAudit({
+        instituteId: params.instituteId,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        action: 'privacy.retention_sweep_executed',
+        targetType: 'institute',
+        targetId: params.instituteId,
+        summary: `Retention sweep (${days}d) anonymized ${eligible.length} expired non-enrolled lead(s); preserved ${preservedFinancialAccounts} statutory financial ledger(s).`,
+      });
+      this.flush();
+    }
+
+    return {
+      dryRun: params.dryRun,
+      olderThanDays: days,
+      eligibleLeadsCount: eligible.length,
+      affectedLeadIds: eligible.map((l) => l.id),
+      preservedFinancialAccounts,
+    };
+  }
+
+  private logAudit(entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) {
+    this.auditLogs.push({
+      ...entry,
+      id: `aud-${randomUUID()}`,
+      createdAt: new Date().toISOString(),
+    });
+  }
+}

@@ -7,11 +7,14 @@ import {
   type LeadRecord,
   type TimelineInteraction,
 } from '../utils/revenueLogic';
+import { resolveUnifiedLifecycle } from '../utils/lifecycleEngine';
 
 interface TimelineDrawerProps {
   lead: LeadRecord | null;
   feeAccount: FeeAccountRecord | null;
   interactions: TimelineInteraction[];
+  allLeads?: LeadRecord[];
+  allFeeAccounts?: FeeAccountRecord[];
   onClose: () => void;
   onAddNote: (entityId: string, entityType: 'lead' | 'fee', summary: string) => void;
 }
@@ -20,6 +23,8 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
   lead,
   feeAccount,
   interactions,
+  allLeads = [],
+  allFeeAccounts = [],
   onClose,
   onAddNote,
 }) => {
@@ -34,9 +39,21 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
     ? `${lead.guardianName} · ${lead.phone} · ${lead.courseInterest}`
     : `${feeAccount!.guardianName} · ${feeAccount!.phone} · ${feeAccount!.classBatch}`;
 
-  const entityEvents = interactions
-    .filter((i) => i.entityId === entityId)
-    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  const phone = lead ? lead.phone : feeAccount!.phone;
+  const instituteId = lead ? lead.instituteId : feeAccount!.instituteId;
+  const unified = resolveUnifiedLifecycle({
+    phone,
+    instituteId,
+    leads: allLeads.length ? allLeads : lead ? [lead] : [],
+    feeAccounts: allFeeAccounts.length ? allFeeAccounts : feeAccount ? [feeAccount] : [],
+    interactions,
+  });
+
+  const entityEvents = unified.combinedTimeline.length
+    ? unified.combinedTimeline
+    : interactions
+        .filter((i) => i.entityId === entityId)
+        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
   function handleSubmitNote(e: React.FormEvent) {
     e.preventDefault();
@@ -103,6 +120,19 @@ export const TimelineDrawer: React.FC<TimelineDrawerProps> = ({
                 </div>
               </div>
             </>
+          )}
+          <div className="col-span-2 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px]">
+            <span className="text-slate-600">
+              Lifecycle: <strong className="text-slate-900">{unified.currentLifecycleStage}</strong>
+            </span>
+            <span className="text-slate-500 font-mono-num">
+              Linked: {unified.linkedLeads.length} lead(s) · {unified.linkedFeeAccounts.length} fee account(s)
+            </span>
+          </div>
+          {unified.duplicateLeadCount > 0 && (
+            <div className="col-span-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+              Notice: {unified.duplicateLeadCount} additional lead record(s) share phone suffix {unified.phoneKey}.
+            </div>
           )}
         </div>
 
