@@ -21,6 +21,6 @@
 
 ## 2. Privacy-by-Design Engineering Commitments
 1. **Strict Data Minimization:** Never collect Aadhaar numbers, biometric data, religion, caste, or unnecessary sensitive attributes.
-2. **Separation of Demo vs. Live Data:** Demo uses synthetic fictional records (`+91 00000 ...` numbers) and resets cleanly on sign-in/sign-out.
+2. **Separation of Demo vs. Live Data:** Demo uses synthetic fictional records (`+91 90000 ...` numbers) and resets cleanly on sign-in/sign-out.
 3. **No Dark Patterns:** Never use fake urgency, manipulative scarcity, or pressure directed at minors.
 4. **AI Processing Guardrail:** External AI providers (`Gemini`) stay disabled (`ENABLE_AI=false`) until DPA/processor terms are signed; even when enabled, payloads require human confirmation and pass server-side regex PII blocking.
