@@ -378,17 +378,29 @@ try {
   const persistedAfterDemo = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
   assert.equal(persistedAfterDemo.publicDemoRequests.length, 1);
 
+  const landingAllViewports = [
+    { width: 320, height: 700, mobile: true },
+    { width: 360, height: 740, mobile: true },
+    { width: 375, height: 812, mobile: true },
+    { width: 390, height: 844, mobile: true },
+    { width: 414, height: 896, mobile: true },
+    { width: 480, height: 854, mobile: true },
+    { width: 768, height: 1024, mobile: false },
+    { width: 820, height: 1180, mobile: false },
+    { width: 1024, height: 768, mobile: false },
+    { width: 1280, height: 800, mobile: false },
+    { width: 1440, height: 900, mobile: false },
+    { width: 1920, height: 1080, mobile: false },
+    { width: 2560, height: 1440, mobile: false },
+  ];
   const landingMobileOverflows = [];
-  for (const vp of [
-    { width: 390, height: 844 },
-    { width: 320, height: 700 },
-  ]) {
+  for (const vp of landingAllViewports) {
     await cdp.send(
       'Emulation.setDeviceMetricsOverride',
-      { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: true },
+      { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile },
       sessionId,
     );
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 80));
     const mobOverflow = await cdp.evaluate(
       sessionId,
       `return document.documentElement.scrollWidth - window.innerWidth;`,
@@ -398,39 +410,92 @@ try {
   assert.equal(
     landingMobileOverflows.length,
     0,
-    `Landing mobile horizontal overflow: ${JSON.stringify(landingMobileOverflows)}`,
+    `Landing horizontal overflow across 13 viewports: ${JSON.stringify(landingMobileOverflows)}`,
   );
 
+  // Verify public routes (/privacy, /terms, /trust, /does-not-exist-404) & Escape key dialog closing
   await cdp.send(
     'Emulation.setDeviceMetricsOverride',
     { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false },
     sessionId,
   );
-  await new Promise((r) => setTimeout(r, 80));
+  const notFoundResp = await fetch(`${baseUrl}/does-not-exist-404`);
+  assert.equal(notFoundResp.status, 404, 'Unknown path must return HTTP 404 status');
+
+  await cdp.send('Page.navigate', { url: `${baseUrl}/does-not-exist-404` }, sessionId);
+  const notFoundRendered = await cdp.evaluate(
+    sessionId,
+    `
+      for (let i = 0; i < 40; i++) {
+        if (document.body.innerText.includes('Page Not Found')) {
+          const robots = document.querySelector('meta[name="robots"]')?.getAttribute('content') || '';
+          const backBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Back to EduYield Home'));
+          backBtn?.click();
+          for (let j = 0; j < 40; j++) {
+            if (document.body.innerText.includes('More admissions.')) return { ok: true, robots };
+            await new Promise((r) => setTimeout(r, 80));
+          }
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      return { ok: false };
+    `,
+  );
+  assert.equal(notFoundRendered.ok, true, '404 view must render cleanly and navigate back to Home');
+  assert.equal(notFoundRendered.robots, 'noindex, nofollow');
+
+  await cdp.send('Page.navigate', { url: `${baseUrl}/privacy` }, sessionId);
+  const privacyAndEscapeOk = await cdp.evaluate(
+    sessionId,
+    `
+      let opened = false;
+      for (let i = 0; i < 40; i++) {
+        if (document.body.innerText.includes('Privacy Notice (Pilot Candidate)')) { opened = true; break; }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      if (!opened) return false;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      for (let i = 0; i < 30; i++) {
+        if (!document.querySelector('[role="dialog"]')) return true;
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      return false;
+    `,
+  );
+  assert.equal(privacyAndEscapeOk, true, '/privacy modal must open and close cleanly on Escape');
+
+  await cdp.send('Page.navigate', { url: `${baseUrl}/` }, sessionId);
+  await new Promise((r) => setTimeout(r, 120));
 
   // Navigate to Workspace via "Explore the workspace" button and verify all 8 modules
   const workspaceLoaded = await cdp.evaluate(
     sessionId,
     `
-      const exploreBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Explore the workspace'),
-      );
+      let exploreBtn = null;
+      for (let i = 0; i < 40; i++) {
+        exploreBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('Explore the workspace'),
+        );
+        if (exploreBtn) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
       if (!exploreBtn) throw new Error('Explore the workspace button missing');
       exploreBtn.click();
       for (let i = 0; i < 60; i++) {
         if (document.body.innerText.includes('Monthly Impact')) {
-          return true;
+          return document.querySelector('meta[name="robots"]')?.getAttribute('content') === 'noindex, nofollow';
         }
         await new Promise((r) => setTimeout(r, 100));
       }
       return false;
     `,
   );
-  assert.equal(workspaceLoaded, true, 'Workspace Overview must load in browser');
+  assert.equal(workspaceLoaded, true, 'Workspace Overview must load with noindex meta tag in browser');
 
-  // Verify every tab across 1440px and 390px and 320px viewports
+  // Verify every workspace tab across 1440px, 768px, 390px and 320px viewports
   const viewports = [
     { width: 1440, height: 900, mobile: false },
+    { width: 768, height: 1024, mobile: false },
     { width: 390, height: 844, mobile: true },
     { width: 320, height: 700, mobile: true },
   ];
@@ -729,6 +794,22 @@ try {
       );
       findButton('Save 4-Part Schedule', qrDialog).click();
       await waitForCondition(() => !document.querySelector('[role="dialog"]'), 'Close QR modal after save');
+
+      // BUG-AUD-01 regression check: clicking Create Fee Ledger again on an already-converted lead opens existing ledger cleanly
+      await clickNav('Admissions Desk');
+      const nikhilRowDup = await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi')),
+        'Nikhil Joshi in Admissions Desk',
+      );
+      findButton('Create Fee Ledger', nikhilRowDup).click();
+      await waitForCondition(
+        () =>
+          document.body.textContent?.includes('Fee account already exists for Nikhil Joshi') &&
+          document.body.textContent?.includes('Audit Trail & Interactions'),
+        'Duplicate conversion opens existing fee ledger instead of double-billing',
+      );
+      document.querySelector('button[aria-label="Close timeline"]')?.click();
+      await waitForCondition(() => !document.querySelector('[role="dialog"]'), 'Close existing ledger timeline');
       return true;
     `,
   );
@@ -904,7 +985,9 @@ try {
     JSON.stringify({
       ok: overflows.length === 0 && pageExceptions.length === 0 && consoleErrors.length === 0,
       browser: path.basename(browserExe),
+      landingViewportsChecked: landingAllViewports.length,
       landingChecks,
+      routesVerified: ['/does-not-exist-404', '/privacy', '/workspace'],
       tabsChecked: tabsToVerify.length * viewports.length,
       interactiveOutcome,
       overflows,

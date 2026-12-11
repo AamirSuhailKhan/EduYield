@@ -1,0 +1,96 @@
+# EduYield Always-Free Cloud Run Manifest (Tier-1 Region: us-central1)
+# Google Cloud Run's monthly free allowance (2M requests + 180k vCPU-s + 360k GiB-s) applies ONLY to Tier-1 regions
+# (us-central1, us-east1, us-west1) -- NOT asia-south1 (Mumbai). Pair with Neon Postgres Free (ap-south-1).
+# Keep Artifact Registry <= 0.5 GiB by deleting old container image digests after each deploy.
+#
+# Quick deploy commands (never run without secrets configured):
+#   gcloud builds submit --region=us-central1 --tag us-central1-docker.pkg.dev/PROJECT_ID/eduyield/app:latest .
+#   gcloud run services replace deploy/cloud-run-free-tier.yaml --region=us-central1
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: eduyield-free
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "1"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 60
+      containers:
+        - image: us-central1-docker.pkg.dev/REPLACE_PROJECT_ID/eduyield/app:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3000"
+            - name: TRUST_PROXY
+              value: "1"
+            - name: ALLOW_FILE_PERSISTENCE
+              value: "false"
+            - name: DATABASE_SSL
+              value: "true"
+            - name: PG_POOL_MAX
+              value: "5"
+            - name: ENABLE_AI
+              value: "false"
+            - name: ENABLE_PAYMENT_WEBHOOKS
+              value: "false"
+            - name: ENABLE_PHONE_AUTH
+              value: "false"
+            - name: ENABLE_RELATIONAL_SYNC
+              value: "false"
+            - name: ENABLE_PG_BOSS_QUEUE
+              value: "false"
+            - name: ENABLE_EXTENDED_STAGES
+              value: "false"
+            - name: ENABLE_PDF_RECEIPTS
+              value: "false"
+            - name: ENABLE_MESSAGING_ADAPTER
+              value: "false"
+            - name: ENABLE_TELEPHONY_WEBHOOKS
+              value: "false"
+            - name: ENABLE_META_LEAD_ADS
+              value: "false"
+            - name: ENABLE_B2B_BILLING
+              value: "false"
+            - name: ENABLE_SUPPORT_IMPERSONATION
+              value: "false"
+            - name: ENABLE_PUBLIC_CAPTCHA
+              value: "false"
+            - name: LEGACY_FIRESTORE_FALLBACK
+              value: "false"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: eduyield-database-url
+                  key: latest
+            - name: SENTRY_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: eduyield-sentry-dsn
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            limits:
+              cpu: "1000m"
+              memory: 512Mi

@@ -31,6 +31,7 @@ import {
   type PlatformOrTenantRole,
 } from '../utils/rbac.ts';
 import {
+  DuplicateFeeAccountError,
   DuplicateLeadError,
   StageApprovalRequiredError,
   TenantDataStore,
@@ -102,6 +103,31 @@ function paginateQuery<T>(
 function resolveAllowedBranches(queryBranchId: string | undefined, memberBranchIds: string[]): string[] | undefined {
   if (queryBranchId) return [queryBranchId];
   return memberBranchIds.length > 0 ? memberBranchIds : undefined;
+}
+
+function ensureBranchAccess(
+  res: express.Response,
+  memberBranchIds: string[],
+  recordBranchId: string | undefined,
+): boolean {
+  if (memberBranchIds.length === 0) return true;
+  if (!recordBranchId || !memberBranchIds.includes(recordBranchId)) {
+    res.status(403).json({ error: 'Branch scope does not cover this record.' });
+    return false;
+  }
+  return true;
+}
+
+function ensureFeeAccountBranchAccess(
+  store: TenantDataStore,
+  instituteId: string,
+  accountId: string,
+  res: express.Response,
+): boolean {
+  const acc = store.getFeeAccount(instituteId, accountId);
+  if (!acc) return true; // Let domain method return explicit 400/not-found error cleanly
+  const membership = res.locals.membership as { branchIds?: string[] } | undefined;
+  return ensureBranchAccess(res, membership?.branchIds ?? [], acc.branchId);
 }
 
 export function cleanString(value: unknown, maxLen: number): string {
@@ -274,6 +300,40 @@ export function createApp(options: AppOptions = {}) {
       aiEnabled: aiEnabled(),
       paymentWebhooksEnabled: webhooksEnabled(),
     });
+  });
+
+  function resolveSafeOrigin(req: express.Request): string {
+    const rawHost = String(req.header('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const rawProto = String(req.header('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+    const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+    if (!rawHost || !/^[a-zA-Z0-9.:-]+$/.test(rawHost)) return '';
+    return `${proto}://${rawHost}`;
+  }
+
+  app.get('/robots.txt', (req, res) => {
+    const origin = resolveSafeOrigin(req);
+    const sitemapLine = origin ? `Sitemap: ${origin}/sitemap.xml` : 'Sitemap: /sitemap.xml';
+    res.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /workspace\n${sitemapLine}\n`);
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const origin = resolveSafeOrigin(req);
+    const urls = [
+      { loc: '/', freq: 'weekly', priority: '1.0' },
+      { loc: '/welcome', freq: 'weekly', priority: '0.8' },
+      { loc: '/security', freq: 'monthly', priority: '0.6' },
+      { loc: '/privacy', freq: 'monthly', priority: '0.6' },
+      { loc: '/terms', freq: 'monthly', priority: '0.6' },
+      { loc: '/demo', freq: 'monthly', priority: '0.7' },
+      { loc: '/pricing', freq: 'monthly', priority: '0.7' },
+    ];
+    const items = urls
+      .map(
+        (u) =>
+          `  <url>\n    <loc>${origin}${u.loc}</loc>\n    <changefreq>${u.freq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`,
+      )
+      .join('\n');
+    res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${items}\n</urlset>\n`);
   });
 
   async function authenticateRequest(req: express.Request, res: express.Response): Promise<AccessContext | null> {
@@ -934,11 +994,17 @@ export function createApp(options: AppOptions = {}) {
 
   app.patch('/api/tenants/:instituteId/leads/:leadId/stage', requireTenantPermission('leads:write'), (req, res) => {
     try {
+      const instituteId = String(req.params.instituteId);
+      const leadId = String(req.params.leadId);
       const actor = res.locals.actor as AccessContext;
-      const membership = res.locals.membership as { role: string };
+      const membership = res.locals.membership as { role: string; branchIds: string[] };
+      const existingLead = store.getLead(instituteId, leadId);
+      if (existingLead && !ensureBranchAccess(res, membership.branchIds, existingLead.branchId)) {
+        return;
+      }
       const lead = store.advanceLeadStage({
-        instituteId: String(req.params.instituteId),
-        leadId: String(req.params.leadId),
+        instituteId,
+        leadId,
         nextStage: req.body?.nextStage as LeadStage,
         note: cleanString(req.body?.note, 600),
         demoSlot: typeof req.body?.demoSlot === 'string' ? req.body.demoSlot : undefined,
@@ -971,11 +1037,17 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('leads:write'),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const leadId = String(req.params.leadId);
         const actor = res.locals.actor as AccessContext;
-        const membership = res.locals.membership as { role: string };
+        const membership = res.locals.membership as { role: string; branchIds: string[] };
+        const existingLead = store.getLead(instituteId, leadId);
+        if (existingLead && !ensureBranchAccess(res, membership.branchIds, existingLead.branchId)) {
+          return;
+        }
         const request = store.requestLeadStageApproval({
-          instituteId: String(req.params.instituteId),
-          leadId: String(req.params.leadId),
+          instituteId,
+          leadId,
           toStage: req.body?.toStage as LeadStage,
           reason: cleanString(req.body?.reason, 300),
           actorUserId: actor.userId,
@@ -1070,20 +1142,36 @@ export function createApp(options: AppOptions = {}) {
         },
         actor.userId,
         membership.role,
+        {
+          allowDuplicate: Boolean((req.body as { allowDuplicate?: unknown })?.allowDuplicate),
+          duplicateReason: cleanString((req.body as { duplicateReason?: unknown })?.duplicateReason, 240),
+        },
       );
       res.status(201).json({ account });
     } catch (err) {
+      if (err instanceof DuplicateFeeAccountError) {
+        res.status(409).json({
+          error: err.message,
+          code: err.code,
+          existingAccountId: err.existingAccountId,
+          existingStudentName: err.existingStudentName,
+        });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid fee account.' });
     }
   });
 
   app.post('/api/tenants/:instituteId/fee-accounts/:accountId/payments', requireTenantPermission('fees:write'), (req, res) => {
     try {
+      const instituteId = String(req.params.instituteId);
+      const accountId = String(req.params.accountId);
+      if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
       const actor = res.locals.actor as AccessContext;
       const membership = res.locals.membership as { role: string };
       const result = store.recordPayment({
-        instituteId: String(req.params.instituteId),
-        accountId: String(req.params.accountId),
+        instituteId,
+        accountId,
         amount: Number(req.body?.amount),
         mode: (req.body?.mode ?? 'UPI') as PaymentMode,
         reference: cleanString(req.body?.reference, 100),
@@ -1102,11 +1190,14 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('fees:concession_approve'),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const account = store.approveConcession({
-          instituteId: String(req.params.instituteId),
-          accountId: String(req.params.accountId),
+          instituteId,
+          accountId,
           concessionAmount: Number(req.body?.amount),
           reason: cleanString(req.body?.reason, 160),
           approver: cleanString(req.body?.approver, 80) || actor.email,
@@ -1125,11 +1216,14 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission((req) => (req.body?.holdSensitive === false ? 'hold:release' : 'hold:enable')),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const account = store.toggleFeeHold({
-          instituteId: String(req.params.instituteId),
-          accountId: String(req.params.accountId),
+          instituteId,
+          accountId,
           holdSensitive: Boolean(req.body?.holdSensitive),
           reason: cleanString(req.body?.reason, 240),
           actorUserId: actor.userId,
@@ -1147,11 +1241,14 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('fees:write'),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const account = store.logFeePromise({
-          instituteId: String(req.params.instituteId),
-          accountId: String(req.params.accountId),
+          instituteId,
+          accountId,
           amount: Number(req.body?.amount),
           promiseDate: cleanString(req.body?.promiseDate, 20),
           actorUserId: actor.userId,
@@ -1169,11 +1266,14 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('fees:reconcile'),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const account = store.updateReconciliationStatus({
-          instituteId: String(req.params.instituteId),
-          accountId: String(req.params.accountId),
+          instituteId,
+          accountId,
           status: (['Matched', 'Pending', 'Mismatch'].includes(req.body?.status)
             ? req.body.status
             : 'Pending') as ReconciliationStatus,
@@ -1418,10 +1518,10 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('fees:view'),
     (req, res) => {
       try {
-        const result = store.getInstallmentScheduleForAccount(
-          String(req.params.instituteId),
-          String(req.params.accountId),
-        );
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
+        const result = store.getInstallmentScheduleForAccount(instituteId, accountId);
         res.json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to load installment plan.' });
@@ -1434,11 +1534,14 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('fees:write'),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const result = store.saveInstallmentPlan({
-          instituteId: String(req.params.instituteId),
-          accountId: String(req.params.accountId),
+          instituteId,
+          accountId,
           count: Number(req.body?.count),
           startDate: cleanString(req.body?.startDate, 20),
           intervalDays: Number(req.body?.intervalDays ?? 30),
@@ -1476,11 +1579,14 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('fees:write'),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const intent = store.createPaymentIntent({
-          instituteId: String(req.params.instituteId),
-          accountId: String(req.params.accountId),
+          instituteId,
+          accountId,
           amount: Number(req.body?.amount),
           providerConfigured: webhooksEnabled(),
           actorUserId: actor.userId,
@@ -1633,11 +1739,14 @@ export function createApp(options: AppOptions = {}) {
     requireTenantPermission('fees:refund_approve'),
     (req, res) => {
       try {
+        const instituteId = String(req.params.instituteId);
+        const accountId = String(req.params.accountId);
+        if (!ensureFeeAccountBranchAccess(store, instituteId, accountId, res)) return;
         const actor = res.locals.actor as AccessContext;
         const membership = res.locals.membership as { role: string };
         const result = store.recordRefund({
-          instituteId: String(req.params.instituteId),
-          accountId: String(req.params.accountId),
+          instituteId,
+          accountId,
           amount: Number(req.body?.amount),
           reason: cleanString(req.body?.reason, 200),
           reference: cleanString(req.body?.reference, 80),
@@ -1865,6 +1974,8 @@ export function createApp(options: AppOptions = {}) {
         res.status(404).json({ error: 'Fee account not found in tenant.' });
         return;
       }
+      const membership = res.locals.membership as { role: string; branchIds: string[] };
+      if (!ensureBranchAccess(res, membership.branchIds, account.branchId)) return;
       if (!webhooksEnabled()) {
         res.status(503).json({
           error: 'Hosted payment links are disabled (ENABLE_PAYMENT_WEBHOOKS=false). Complete merchant KYC (LB-03) first.',

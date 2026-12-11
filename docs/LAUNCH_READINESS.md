@@ -1,8 +1,8 @@
 # EduYield — Launch Readiness Assessment & Release Gates
 
-**Assessment Date:** 2026-12-11  
-**Overall Release Verdict:** **NOT READY FOR PUBLIC PRODUCTION.**  
-**Permitted Scope Today:** Local synthetic demonstration (`http://localhost:3000`) and CI/staging technical verification. **Do NOT enter real student, guardian, or financial data until all blocking P0 gates pass.**
+**Assessment Date:** 2026-12-11 (`fix/audit-remediation` current state)  
+**Overall Release Verdict:** **TECHNICAL RELEASE CANDIDATE FOR STAGING/DEMOS — NOT READY FOR PUBLIC COMMERCIAL PRODUCTION OR REAL STUDENT DATA UNTIL CLOUD STAGING + EXTERNAL `LB-01`–`LB-07` BLOCKERS PASS.**  
+**Permitted Scope Today:** Local synthetic demonstration (`http://localhost:3000`), CI/Docker/Neon staging deployment with founder/synthetic data, and Firebase Emulator + PGlite technical verification. **Do NOT onboard live customer PII or real fee collection until external legal/KYC/staging gates below pass.**
 
 ---
 
@@ -10,57 +10,16 @@
 
 | Release Gate | Classification | Verdict Rationale |
 | --- | --- | --- |
-| **1. Engineering Gate** | **NOT VERIFIED** | Static TypeScript (`tsc --noEmit`), Firestore rules ESLint, **51/51** unit + persistence + PostgreSQL adapter + HTTP integration tests, `vite build`, `verify-backup-and-migration.mjs`, `smoke-production-server.mjs`, **headless Chrome E2E** (landing, pilot demo modal, 8 workspace views across `320px`/`390px`/`1440px`), and `npm audit --omit=dev` (0 vulnerabilities) pass. **Missing verification:** Firebase Emulator smoke execution (`firebase` CLI absent locally), live authenticated Google Sign-In E2E, live `pg.Pool` runtime driver wiring in cloud hosting, and load testing. |
-| **2. Financial Gate** | **BLOCKED** | Integer-paise math, overpayment rejection, atomic manual receipt rules, and HMAC-SHA256 webhook signature verifier exist and pass unit tests. **Blocked by:** No live/sandbox merchant account, no Admin SDK server-side ledger allocation, no automated bank/gateway reconciliation, no refund/reversal ledger workflow. |
-| **3. Privacy & Compliance Gate** | **BLOCKED** | Quiet hours, Principal Hold, AI de-identification checkbox + server PII screen, and Privacy/Terms disclosures exist. **Blocked by:** No signed MSA/DPA, no legal counsel sign-off on DPDP Act & children's verifiable parental consent, no DSAR deletion/retention job, no TRAI/DLT or Meta WhatsApp approval. |
-| **4. Operational Gate** | **BLOCKED** | Playbook SOPs (`OPERATIONS_SOP.md`), escalation protocols, and backup/incident runbooks are documented. **Blocked by:** No production/staging monitoring/alerting, no tested backup restoration drill, no trained operator team or signed NDAs, no live support ticketing system. |
-| **5. Commercial Gate** | **BLOCKED** | ICP, pricing tiers, mystery-shop audit offer, and pilot proposal templates are prepared. **Blocked by:** Missing Deep Research report validation, zero customer discovery interviews completed, zero paid pilots executed, unvalidated pricing/gross-margin assumptions. |
+| **1. Engineering Gate** | **PASS (LOCAL/EMULATOR) · PENDING CLOUD STAGING** | `npm run lint` (`0` errors), **94/94** unit/PGlite/HTTP/regression tests, `vite build` (`30` chunks `< 490 kB`), `verify:prod` (`68` TS/TSX files), **headless Chrome E2E** (**13 landing widths** `320`–`2560`, `/privacy`, HTTP `404`, **32 workspace tab checks** `1440`/`768`/`390`/`320`, `7` interactive workflows, `0` console/overflow errors), `benchmark` (`1,000` reqs `p95 66.56 ms`, `0` fail), Firebase Auth+Firestore Emulator smoke (`code 0`), and `npm audit --omit=dev` (`0` vulns) all pass. **Remaining:** Live cloud `asia-south1`/`ap-south-1` staging deployment verification (`Neon` + `Render`/`Cloud Run`) and live cloud Firebase OAuth/TOTP console check. |
+| **2. Financial Gate** | **BLOCKED (EXTERNAL KYC `LB-03` / `LB-04`)** | Integer-paise math, overpayment rejection, manual/webhook receipt immutability, duplicate fee-account ledger prevention (`409 DUPLICATE_FEE_ACCOUNT`), HMAC-SHA256 webhook verification, UTR batch reconciliation, `<4 KB` PDF receipt generator, and gateway payment-link adapters (`ENABLE_PAYMENT_WEBHOOKS=false`, `ENABLE_B2B_BILLING=false`) are implemented & tested offline. **Blocked by:** Live merchant KYC (`LB-03`), live gateway sandbox credentials/webhook replay verification, and CA GST/TDS sign-off (`LB-04`). |
+| **3. Privacy & Compliance Gate** | **BLOCKED (EXTERNAL LEGAL `LB-01` / `LB-05`)** | Multi-tenant + branch isolation (list & mutation `403` enforced), quiet hours (`21:00–07:59 IST`), daily caps, Principal Hold, consent tracking + automated signed inbound `STOP` opt-out, DSAR export & anonymization (preserving financial ledgers), retention dry-run/sweep, PII log redaction, and disabled AI (`ENABLE_AI=false`) pass automated tests. **Blocked by:** Qualified DPDP counsel DPA/consent sign-off (`LB-01`), Grievance Officer/CERT-In breach SLA (`LB-02`), and TRAI DLT / Meta BSP registration (`LB-05`). |
+| **4. Operational Gate** | **BLOCKED (PROVISIONING & OPS TEAM)** | Playbook SOPs, Neon cold-wake pool config, `render.yaml`, `cloud-run-asia-south1.yaml` (`minScale: 0`), PII-scrubbed W3C telemetry (`SENTRY_DSN`), SHA-256 backup/restore drill (`60 ms` on `8.13 MB` local dataset), and durable `eduyield_job_queue` (`ENABLE_PG_BOSS_QUEUE=false`) exist and pass tests. **Blocked by:** Provisioned live cloud hosting/Sentry alerts, scheduled worker/cron trigger for durable jobs, interactive Cloudflare Turnstile frontend widget script, and NDA-signed human pilot operators (`LB-07`). |
+| **5. Commercial Gate** | **BLOCKED (`LB-06` / `LB-07`)** | Public marketing routes, pricing cards, scope estimator, and demo intake (`/api/public/demo-request`) work cleanly. **Blocked by:** Missing EduYield Deep Research report (`LB-06`), founder validation interviews, 20 mystery-shop audits, and executed 30-day controlled paid pilots (`LB-07`). |
 
 ---
 
-## Detailed Gate Verification Checklist
+## Distinction Summary
 
-### 1. Engineering Gate (`NOT VERIFIED`)
-- [x] `tsc --noEmit` passes (`0` errors).
-- [x] `eslint firestore.rules` passes (`0` errors).
-- [x] **51/51** automated tests pass (`engines`, `workflowEngine`, `commsEngine`, `pilotSafety`, `revenueLogic`, `serverSecurity`, `rbac`, `serverHttp`, `tenantPersistence`).
-- [x] `vite build` succeeds with code-split chunks (`dist/`).
-- [x] `npm audit --omit=dev` reports `0` vulnerabilities.
-- [ ] Execute `scripts/emulator-smoke.mjs` against Firebase Auth + Firestore emulators.
-- [x] Verified public landing, `#pricing` pilot modal persistence, and all 8 workspace modules across `320px`/`390px`/`1440px` viewports in headless Chrome (`npm run test:browser`); **pending:** authenticated Google Auth browser E2E against Firebase Auth Emulator.
-- [x] Server-side RBAC (`src/utils/rbac.ts`), role-scoped `/workspace` hydration, Firestore composite indexes, and PostgreSQL baseline DDL (`docs/migrations/001_initial_schema.sql`) implemented & HTTP-tested; wire live PostgreSQL pool before multi-instance prod.
-
-### 2. Financial Gate (`BLOCKED`)
-- [x] Integer-paise validation (`asPaise`, `computePaymentPatch`, `computeConcessionPatch`).
-- [x] Manual receipt immutability and duplicate reference rejection.
-- [x] HMAC-SHA256 Razorpay webhook verification helper tested offline.
-- [ ] Connect sandbox Razorpay/Cashfree account settling directly into test institute bank/MID.
-- [ ] Move payment verification and webhook ledger mutation into authoritative server Admin SDK transactions.
-- [ ] Test duplicate webhook replay, partial payments, refunds, and UTR mismatch resolution in sandbox.
-
-### 3. Privacy Gate (`BLOCKED`)
-- [x] AI disabled by default (`ENABLE_AI=false`) with explicit PII screen and auth verification.
-- [x] Quiet hours (`21:00–07:59 IST`), daily cap (`1/channel/day`), and Principal Hold safeguards implemented.
-- [x] Demo mode strictly separated from authenticated cloud mode; Privacy Notice & Pilot Terms accessible.
-- [ ] Legal review of DPDP Act obligations (Data Processor Agreements, parental consent, retention schedule).
-- [ ] Build consent withdrawal, DSAR export, and hard-delete/anonymization endpoints.
-- [ ] Register TRAI DLT entity/headers & verify WhatsApp Business API opt-in workflow.
-
-### 4. Operational Gate (`BLOCKED`)
-- [x] Operator Code of Conduct, fee cadence SOP, counsellor call skeleton documented.
-- [ ] Provision staging environment in India data region (`asia-south1` / Mumbai) with HTTPS and secrets manager.
-- [ ] Verify automated daily Firestore backup + execute and time a full restore drill.
-- [ ] Set up error monitoring (Sentry with PII scrubbing) and uptime/webhook alerts.
-- [ ] Onboard and role-play first pilot operators with signed NDAs and QA scorecard calibration.
-
-### 5. Commercial Gate (`BLOCKED`)
-- [ ] Supply missing Deep Research report or conduct 10–15 Indian coaching/school founder validation interviews.
-- [ ] Validate pricing willingness-to-pay (`₹30k/mo` Admissions Starter, `₹20k/mo` Fee Starter, growth retainer + %).
-- [ ] Execute 20 mystery-shop audits and close first 2–3 discounted 30-day controlled paid pilots.
-
----
-
-## Distinction Summary (Required by Directive §44)
-- **Implemented & Automated-Tested:** Integer-paise math & approved refund bounds, manual/webhook receipt immutability, Razorpay HMAC-SHA256 verification + idempotency, 13-role server RBAC & role-scoped `/workspace` hydration, fail-closed `commsEngine` & `workflowEngine`, DSAR export & anonymization, CSV column normalization + dedupe + formula-safe export + batch rollback, support tickets, commercial plan tracking, public demo intake + honeypot, MFA Super Admin overview, and all 8 workspace UI views + public landing page.
-- **Implemented, Awaiting Integration / External Execution:** `firestore.rules` + `firestore.indexes.json` multi-tenant isolation (`firebase` CLI emulator unrun locally), `001_initial_schema.sql` execution against live PostgreSQL, Firebase Google Auth onboarding, Express Gemini AI endpoints.
-- **Externally Blocked:** Live direct-settlement payment links (Razorpay/Cashfree KYC), live WhatsApp BSP / SMS DLT / Telephony dispatch, DPDP legal & CA invoicing sign-off, production hosting (`asia-south1`), and paid pilot customer validation.
+- **Implemented & Automated-Tested (`94/94` + 13-Viewport Chrome + Emulators):** 13-role RBAC & single-record branch isolation (`403`), tenant/parent linked-student isolation (`404`/`403`), integer-paise arithmetic, duplicate lead & duplicate fee-account guards (`409`), receipt immutability, `001`–`003` PostgreSQL migrations + `version` CAS + relational sync + `eduyield_job_queue` retries/DLQ (`PGlite`), openXML `.xlsx` import + inline CSV fixer + formula neutralization, DSAR export/anonymize, Turnstile verification backend + support impersonation grants + PDF receipt generation (flag-gated), SEO `robots.txt`/`sitemap.xml`/HTTP `404`/`noindex`, and Chrome E2E across `320px`–`2560px`.
+- **Implemented Behind Default-Off Flags (`false`), Pending Cloud Provisioning:** Live Google Sign-In OAuth + TOTP MFA + App Check + Phone OTP (`ENABLE_PHONE_AUTH`), Razorpay/Cashfree sandbox webhooks (`ENABLE_PAYMENT_WEBHOOKS`), Meta BSP/DLT messaging (`ENABLE_MESSAGING_ADAPTER`), Exotel/Meta Lead Ads (`ENABLE_TELEPHONY_WEBHOOKS`, `ENABLE_META_LEAD_ADS`), Gemini AI (`ENABLE_AI`), Turnstile frontend `<script>` rendering (`ENABLE_PUBLIC_CAPTCHA`), and cron/scheduler loop (`ENABLE_PG_BOSS_QUEUE`).
+- **Externally Blocked (`docs/LAUNCH_BLOCKERS.md`):** `LB-01` through `LB-07` remain `status: open`.

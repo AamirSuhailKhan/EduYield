@@ -107,11 +107,31 @@ async function startServer() {
     if (!fs.existsSync(path.join(distPath, 'index.html'))) {
       throw new Error('Production build missing in dist/index.html. Run `npm run build` before starting.');
     }
+    const knownSpaRoutes = new Set([
+      '/',
+      '/welcome',
+      '/workspace',
+      '/privacy',
+      '/terms',
+      '/trust',
+      '/security',
+      '/demo',
+      '/pricing',
+      '/schools',
+      '/coaching',
+      '/how-it-works',
+      '/contact',
+      '/about',
+    ]);
     app.use(express.static(distPath));
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) {
         next();
         return;
+      }
+      const cleanPath = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
+      if (!knownSpaRoutes.has(cleanPath.toLowerCase())) {
+        res.status(404);
       }
       res.sendFile(path.join(distPath, 'index.html'));
     });

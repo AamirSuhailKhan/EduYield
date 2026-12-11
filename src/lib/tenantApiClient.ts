@@ -40,17 +40,27 @@ export class ApiRequestError extends Error {
   code?: string;
   existingLeadId?: string;
   existingLeadName?: string;
+  existingAccountId?: string;
+  existingStudentName?: string;
 
   constructor(
     message: string,
     status: number,
-    meta?: { code?: string; existingLeadId?: string; existingLeadName?: string },
+    meta?: {
+      code?: string;
+      existingLeadId?: string;
+      existingLeadName?: string;
+      existingAccountId?: string;
+      existingStudentName?: string;
+    },
   ) {
     super(message);
     this.status = status;
     this.code = meta?.code;
     this.existingLeadId = meta?.existingLeadId;
     this.existingLeadName = meta?.existingLeadName;
+    this.existingAccountId = meta?.existingAccountId;
+    this.existingStudentName = meta?.existingStudentName;
   }
 }
 
@@ -74,6 +84,8 @@ async function authedJson<T>(path: string, init: RequestInit = {}): Promise<T> {
       code: typeof data.code === 'string' ? data.code : undefined,
       existingLeadId: typeof data.existingLeadId === 'string' ? data.existingLeadId : undefined,
       existingLeadName: typeof data.existingLeadName === 'string' ? data.existingLeadName : undefined,
+      existingAccountId: typeof data.existingAccountId === 'string' ? data.existingAccountId : undefined,
+      existingStudentName: typeof data.existingStudentName === 'string' ? data.existingStudentName : undefined,
     });
   }
   return data as T;
@@ -84,6 +96,12 @@ export function isDuplicateLeadError(
   err: unknown,
 ): err is ApiRequestError & { code: 'DUPLICATE_LEAD'; existingLeadId?: string } {
   return err instanceof ApiRequestError && err.code === 'DUPLICATE_LEAD';
+}
+
+export function isDuplicateFeeAccountError(
+  err: unknown,
+): err is ApiRequestError & { code: 'DUPLICATE_FEE_ACCOUNT'; existingAccountId?: string } {
+  return err instanceof ApiRequestError && err.code === 'DUPLICATE_FEE_ACCOUNT';
 }
 
 export interface ServerTenantEntry {

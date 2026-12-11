@@ -101,6 +101,26 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType
   { id: 'governance', label: 'Governance & RBAC', icon: Lock },
 ];
 
+const KNOWN_PUBLIC_PATHS = new Set([
+  '/',
+  '/welcome',
+  '/privacy',
+  '/terms',
+  '/trust',
+  '/security',
+  '/demo',
+  '/pricing',
+  '/schools',
+  '/coaching',
+  '/how-it-works',
+  '/contact',
+  '/about',
+]);
+
+function normalizePathname(raw: string): string {
+  return raw.length > 1 ? raw.replace(/\/+$/, '').toLowerCase() : '/';
+}
+
 const ROLES: UserRole[] = ['Owner', 'Principal', 'Counsellor', 'Caller', 'Accountant'];
 
 function mapMembershipToViewRole(role: PlatformOrTenantRole): UserRole {
@@ -117,7 +137,8 @@ function EduYieldWorkspace() {
   const [authReady, setAuthReady] = useState(!cloudConfigured);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [showLanding, setShowLanding] = useState(window.location.pathname !== '/workspace');
+  const [currentPath, setCurrentPath] = useState(() => normalizePathname(window.location.pathname));
+  const [showLanding, setShowLanding] = useState(normalizePathname(window.location.pathname) !== '/workspace');
   const busy = useRef(false);
   const generation = useRef(0);
   const lastErrorRef = useRef<string | null>(null);
@@ -140,22 +161,41 @@ function EduYieldWorkspace() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const openLanding = () => {
     window.history.pushState({}, '', '/welcome');
+    setCurrentPath('/welcome');
     setShowLanding(true);
     window.scrollTo(0, 0);
   };
   const openDemo = (desk?: 'admissions' | 'fees') => {
     window.history.pushState({}, '', '/workspace');
+    setCurrentPath('/workspace');
     setActiveTab(desk || 'overview');
     setShowLanding(false);
     window.scrollTo(0, 0);
   };
   useEffect(() => {
     const handlePop = () => {
-      setShowLanding(window.location.pathname !== '/workspace');
+      const next = normalizePathname(window.location.pathname);
+      setCurrentPath(next);
+      setShowLanding(next !== '/workspace');
     };
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
+  useEffect(() => {
+    const isPrivate = !showLanding || Boolean(user) || !KNOWN_PUBLIC_PATHS.has(currentPath);
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'robots';
+      document.head.appendChild(meta);
+    }
+    meta.content = isPrivate ? 'noindex, nofollow' : 'index, follow';
+    document.title = !KNOWN_PUBLIC_PATHS.has(currentPath) && showLanding && !user
+      ? 'Page Not Found — EduYield'
+      : showLanding && !user
+        ? 'EduYield — The Revenue Operations Partner for Educational Institutions'
+        : 'EduYield Revenue Desk Workspace';
+  }, [showLanding, user, currentPath]);
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [activeTab]);
@@ -1253,6 +1293,23 @@ function EduYieldWorkspace() {
   }
 
   function handleAddFeeAccount(input: Omit<FeeAccountRecord, 'id'>): Promise<boolean> {
+    if (!user || !serverRbacMode) {
+      const canonicalPhone = normalizeIndianMobile(input.phone);
+      const existing = instituteFees.find(
+        (f) =>
+          canonicalPhone &&
+          normalizeIndianMobile(f.phone) === canonicalPhone &&
+          f.studentName.trim().toLowerCase() === input.studentName.trim().toLowerCase() &&
+          f.classBatch.trim().toLowerCase() === input.classBatch.trim().toLowerCase(),
+      );
+      if (existing) {
+        return run(async () => {
+          throw new Error(
+            `Fee account for "${existing.studentName}" (+91 ${canonicalPhone}) already exists in ${existing.classBatch}.`,
+          );
+        });
+      }
+    }
     return handleImportFees([input]);
   }
 
@@ -1299,6 +1356,24 @@ function EduYieldWorkspace() {
   }
 
   function handleConvertLeadToFee(lead: LeadRecord) {
+    const canonicalPhone = normalizeIndianMobile(lead.phone);
+    const existingAccount = instituteFees.find(
+      (f) =>
+        canonicalPhone &&
+        normalizeIndianMobile(f.phone) === canonicalPhone &&
+        f.studentName.trim().toLowerCase() === lead.studentName.trim().toLowerCase() &&
+        f.classBatch.trim().toLowerCase() === lead.courseInterest.trim().toLowerCase(),
+    );
+    if (existingAccount) {
+      setFeeLeadPrefill(null);
+      setActiveTab('fees');
+      setSelectedLeadId(null);
+      setSelectedFeeId(existingAccount.id);
+      setNotice(
+        `Fee account already exists for ${existingAccount.studentName} (${existingAccount.classBatch}) — opened existing ledger instead of creating a duplicate.`,
+      );
+      return;
+    }
     setFeeLeadPrefill({
       studentName: lead.studentName,
       guardianName: lead.guardianName,
@@ -1528,6 +1603,35 @@ function EduYieldWorkspace() {
   }
   if (!activeInstitute) return null;
   if (!user && showLanding) {
+    if (!KNOWN_PUBLIC_PATHS.has(currentPath)) {
+      return (
+        <main className="min-h-screen bg-[#F7F8F2] text-slate-900 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-8 space-y-4 text-center shadow-sm">
+            <div className="text-xs font-mono uppercase tracking-wider text-slate-500">HTTP 404</div>
+            <h1 className="text-2xl font-bold text-slate-900">Page Not Found</h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              The requested EduYield URL (<code className="font-mono">{currentPath}</code>) does not match a public page or workspace route.
+            </p>
+            <div className="flex flex-wrap justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={openLanding}
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#1f5944] rounded-lg hover:bg-[#164232]"
+              >
+                Back to EduYield Home
+              </button>
+              <button
+                type="button"
+                onClick={() => openDemo()}
+                className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+              >
+                Explore Demo Workspace
+              </button>
+            </div>
+          </div>
+        </main>
+      );
+    }
     return (
       <>
         <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-[#F7F8F2] text-sm text-slate-600">Loading EduYield…</div>}>

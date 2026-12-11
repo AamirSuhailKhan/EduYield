@@ -1,0 +1,7 @@
+# EduYield — Execution Plan
+
+1. **Fix `BUG-AUD-01` (Duplicate Fee Account Guard):** Enforce `DuplicateFeeAccountError` (`409 DUPLICATE_FEE_ACCOUNT`, sibling-safe via `(phone, studentName, classBatch)`) in `tenantEngine.ts` + `app.ts` + `tenantApiClient.ts` + `App.tsx` (`handleConvertLeadToFee` opens/focuses existing account instead of double-billing).
+2. **Fix `BUG-AUD-02` (Branch Isolation Across Single-Record Routes):** Enforce `canAccessBranch(membership.branchIds, record.branchId)` (`403`) on all lead & fee account read/mutation endpoints in `src/server/app.ts`.
+3. **Fix `BUG-AUD-03` (404 Page, Dynamic `noindex`, & Dynamic `robots.txt` / `sitemap.xml`):** Render explicit Not Found screen on unrecognized paths, return HTTP `404` on unknown routes while keeping SPA HTML shell, inject `noindex, nofollow` cleanly inside workspace/onboarding, and serve canonical `Host`-qualified URLs in `/robots.txt` and `/sitemap.xml`.
+4. **Fix `BUG-AUD-04` (Full 13-Viewport Chrome E2E + Scenarios A–I):** Expand `scripts/e2e-browser-check.mjs` to test all 13 viewports (`320`..`2560`), legal/pricing/404 routes, modal keyboard Escape, AND create automated Scenario `A`–`I` integration verification + negative branch-RBAC & duplicate-fee tests in `src/utils/auditRegressions.test.ts`.
+5. **Fix `BUG-AUD-05` & Final Deliverables:** Update `LAUNCH_READINESS.md`, `COMPLETE_BUGS_GAPS_AND_FIX_GUIDE.md`, and author all `docs/audit/*.md` deliverables from actual final observed measurements. Run complete re-test + produce and verify `EduYield-Audited-Fixed-Release-Candidate.zip`.

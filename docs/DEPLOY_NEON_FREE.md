@@ -38,8 +38,10 @@ Because **Neon** hosts PostgreSQL (not Node.js/Express servers), you run **Neon 
 1. Point Koyeb to your GitHub repo using [`Dockerfile`](../Dockerfile) (`PORT=3000`, `healthCheck=/api/health`).
 2. Paste the same env variables from `.env.example` (`NODE_ENV=production`, `TRUST_PROXY=1`, `DATABASE_URL`, `VITE_FIREBASE_*`).
 
-### Option C: Railway Hobby ($5/mo ≈ ₹430/mo) or Google Cloud Run (`minScale: 0`, ~₹0 free tier)
-- If you have ₹430/month for **zero cold-start sleep**, deploy on Railway Hobby (`maxScale: 1`) or [`deploy/cloud-run-asia-south1.yaml`](../deploy/cloud-run-asia-south1.yaml) (configured cleanly with `minScale: "0"` & `maxScale: "1"` so idle cost stays ₹0).
+### Option C: Google Cloud Run Always-Free (`us-central1`) OR Paid/Trial Mumbai (`asia-south1`)
+- **₹0 Always-Free forever (GCP card required):** Deploy [`deploy/cloud-run-free-tier.yaml`](../deploy/cloud-run-free-tier.yaml) in `us-central1` (eligible for Google's 2M free requests + 180k vCPU-s/month Always-Free tier; delete old Artifact Registry image tags to stay under `0.5 GiB`).
+- **Mumbai `<5ms` to Neon (`asia-south1`):** Deploy [`deploy/cloud-run-asia-south1.yaml`](../deploy/cloud-run-asia-south1.yaml) (uses pay-per-use Mumbai pricing or GCP $300 90-day trial credit; kept at `minScale: "0"` & `maxScale: "1"`).
+- **Or Railway Hobby ($5/mo ≈ ₹430/mo):** Always-on Singapore container with zero cold-start sleep.
 
 ---
 

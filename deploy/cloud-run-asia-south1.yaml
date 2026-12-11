@@ -1,4 +1,7 @@
 # EduYield Staging / Production Cloud Run Service Template (India Region: asia-south1 / Mumbai)
+# BILLING NOTE: Google Cloud Run's monthly Always-Free tier (2M requests) applies ONLY to US Tier-1 regions
+# (see deploy/cloud-run-free-tier.yaml for us-central1 Always-Free). asia-south1 charges usage from request #1
+# unless covered by GCP's 90-day $300 Free Trial credit.
 # Deploy command (never run without staging secrets & IAM review):
 #   gcloud builds submit --region=asia-south1 --tag asia-south1-docker.pkg.dev/PROJECT_ID/eduyield/app:VERSION .
 #   gcloud run services replace deploy/cloud-run-asia-south1.yaml --region=asia-south1

@@ -351,6 +351,20 @@ export class DuplicateLeadError extends Error {
   }
 }
 
+export class DuplicateFeeAccountError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'DUPLICATE_FEE_ACCOUNT' as const;
+  readonly existingAccountId: string;
+  readonly existingStudentName: string;
+
+  constructor(canonicalPhone: string, existingAccountId: string, existingStudentName: string) {
+    super(`Fee account for "${existingStudentName}" (+91 ${canonicalPhone}) already exists in this batch.`);
+    this.name = 'DuplicateFeeAccountError';
+    this.existingAccountId = existingAccountId;
+    this.existingStudentName = existingStudentName;
+  }
+}
+
 export class TenantDataStore {
   private institutes = new Map<string, Institute>();
   private memberships = new Map<string, TenantMembership>(); // key: `${instituteId}:${userId}`
@@ -986,12 +1000,34 @@ export class TenantDataStore {
     acc: Omit<FeeAccountRecord, 'id'>,
     actorUserId: string,
     actorRole: string,
+    options?: { allowDuplicate?: boolean; duplicateReason?: string },
   ): FeeAccountRecord {
+    const canonicalPhone = normalizeIndianMobile(acc.phone);
+    if (!canonicalPhone) {
+      throw new Error('Valid 10-digit Indian guardian mobile required for fee account.');
+    }
     if (asPaise(acc.paidAmount) + asPaise(acc.concessionAmount) > asPaise(acc.totalFee)) {
       throw new Error('Paid plus concession cannot exceed total fee.');
     }
+    const cleanStudent = acc.studentName.trim().toLowerCase();
+    const cleanBatch = acc.classBatch.trim().toLowerCase();
+    const existing = this.listFeeAccounts(acc.instituteId).find(
+      (f) =>
+        normalizeIndianMobile(f.phone) === canonicalPhone &&
+        f.studentName.trim().toLowerCase() === cleanStudent &&
+        f.classBatch.trim().toLowerCase() === cleanBatch,
+    );
+    if (existing) {
+      if (!options?.allowDuplicate) {
+        throw new DuplicateFeeAccountError(canonicalPhone, existing.id, existing.studentName);
+      }
+      if (!options.duplicateReason || options.duplicateReason.trim().length < 3) {
+        throw new Error('Override reason (at least 3 characters) required for duplicate fee account.');
+      }
+    }
     const record: FeeAccountRecord = {
       ...acc,
+      phone: `+91 ${canonicalPhone}`,
       id: `fee-${randomUUID()}`,
     };
     this.feeAccounts.set(record.id, record);
@@ -999,10 +1035,12 @@ export class TenantDataStore {
       instituteId: record.instituteId,
       actorUserId,
       actorRole,
-      action: 'fee_account.created',
+      action: existing ? 'fee_account.duplicate_override' : 'fee_account.created',
       targetType: 'feeAccount',
       targetId: record.id,
-      summary: `Fee account opened for ${record.classBatch}.`,
+      summary: existing
+        ? `Fee account opened with duplicate override (${existing.id}; reason: ${(options?.duplicateReason || '').trim().slice(0, 120)}).`
+        : `Fee account opened for ${record.classBatch}.`,
     });
     this.flush();
     return record;
@@ -2944,6 +2982,12 @@ export class TenantDataStore {
     });
     this.flush();
     return next;
+  }
+
+  getLead(instituteId: string, leadId: string): LeadRecord | undefined {
+    const lead = this.leads.get(leadId);
+    if (!lead || lead.instituteId !== instituteId) return undefined;
+    return lead;
   }
 
   getFeeAccount(instituteId: string, accountId: string): FeeAccountRecord | undefined {
