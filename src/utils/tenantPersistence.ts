@@ -16,6 +16,7 @@ import type {
   ServerPaymentReceipt,
   StaffInvitation,
   SupportTicketRecord,
+  TenantOnboardingChecklist,
   TenantSubscriptionRecord,
 } from './tenantEngine.ts';
 import type { TenantMembership } from './rbac.ts';
@@ -51,6 +52,7 @@ export interface TenantStoreSnapshot {
   paymentIntents?: PaymentIntentRecord[];
   courses?: CourseCatalogEntry[];
   instituteStatuses?: Array<[string, 'active' | 'suspended' | 'offboarding']>;
+  onboardingChecklists?: Array<[string, TenantOnboardingChecklist]>;
 }
 
 export interface BackupSnapshotMetadata {

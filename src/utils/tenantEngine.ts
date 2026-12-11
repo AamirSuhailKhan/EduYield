@@ -272,6 +272,14 @@ export interface CourseCatalogEntry {
   createdAt: string;
 }
 
+export interface TenantOnboardingChecklist {
+  instituteId: string;
+  version: number;
+  items: Record<string, boolean>;
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export class TenantDataStore {
   private institutes = new Map<string, Institute>();
   private memberships = new Map<string, TenantMembership>(); // key: `${instituteId}:${userId}`
@@ -299,6 +307,7 @@ export class TenantDataStore {
   private paymentIntents = new Map<string, PaymentIntentRecord>();
   private courses = new Map<string, CourseCatalogEntry>();
   private instituteStatuses = new Map<string, InstituteLifecycleStatus>();
+  private onboardingChecklists = new Map<string, TenantOnboardingChecklist>();
   private readonly persistence?: TenantPersistenceAdapter;
 
   constructor(persistence?: TenantPersistenceAdapter) {
@@ -331,6 +340,7 @@ export class TenantDataStore {
       for (const pi of loaded.paymentIntents ?? []) this.paymentIntents.set(pi.id, pi);
       for (const c of loaded.courses ?? []) this.courses.set(c.id, c);
       for (const [k, st] of loaded.instituteStatuses ?? []) this.instituteStatuses.set(k, st);
+      for (const [k, ob] of loaded.onboardingChecklists ?? []) this.onboardingChecklists.set(k, ob);
     }
   }
 
@@ -364,6 +374,7 @@ export class TenantDataStore {
       paymentIntents: Array.from(this.paymentIntents.values()),
       courses: Array.from(this.courses.values()),
       instituteStatuses: Array.from(this.instituteStatuses.entries()),
+      onboardingChecklists: Array.from(this.onboardingChecklists.entries()),
     };
   }
 
@@ -2787,6 +2798,67 @@ export class TenantDataStore {
       affectedLeadIds: eligible.map((l) => l.id),
       preservedFinancialAccounts,
     };
+  }
+
+  getOnboardingChecklist(instituteId: string): TenantOnboardingChecklist {
+    return (
+      this.onboardingChecklists.get(instituteId) ?? {
+        instituteId,
+        version: 0,
+        items: {},
+        updatedAt: '',
+        updatedBy: '',
+      }
+    );
+  }
+
+  saveOnboardingChecklist(params: {
+    instituteId: string;
+    expectedVersion: number;
+    items: Record<string, boolean>;
+    actorUserId: string;
+    actorRole: string;
+  }): TenantOnboardingChecklist {
+    const existing = this.onboardingChecklists.get(params.instituteId);
+    const currentVersion = existing?.version ?? 0;
+    if (params.expectedVersion !== currentVersion) {
+      throw Object.assign(
+        new Error(`Onboarding checklist version conflict: expected ${params.expectedVersion}, current is ${currentVersion}.`),
+        {
+          statusCode: 409,
+          code: 'ONBOARDING_VERSION_CONFLICT',
+          currentVersion,
+          expectedVersion: params.expectedVersion,
+        },
+      );
+    }
+
+    const sanitizedItems: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(params.items).slice(0, 32)) {
+      const cleanKey = key.trim().slice(0, 48);
+      if (!cleanKey || ['__proto__', 'constructor', 'prototype'].includes(cleanKey)) continue;
+      sanitizedItems[cleanKey] = Boolean(value);
+    }
+
+    const next: TenantOnboardingChecklist = {
+      instituteId: params.instituteId,
+      version: currentVersion + 1,
+      items: sanitizedItems,
+      updatedAt: new Date().toISOString(),
+      updatedBy: params.actorUserId,
+    };
+    this.onboardingChecklists.set(params.instituteId, next);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'onboarding.checklist_updated',
+      targetType: 'onboarding',
+      targetId: params.instituteId,
+      summary: `Updated onboarding readiness checklist to revision v${next.version}.`,
+    });
+    this.flush();
+    return next;
   }
 
   private logAudit(entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) {

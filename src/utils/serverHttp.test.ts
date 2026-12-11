@@ -2473,3 +2473,73 @@ test('HTTP production CSP includes reCAPTCHA origins only when App Check is enab
     await new Promise<void>((r) => srv2.close(() => r()));
   }
 });
+
+test('HTTP /api/tenants/:id/onboarding persists checklist with optimistic version CAS (409) and RBAC bounds', async () => {
+  await withServer(async (baseUrl, store) => {
+    const { institute: instA } = store.createInstitute({
+      ownerUserId: 'uid-owner-a',
+      ownerEmail: 'owner-a@inst.test',
+      ownerName: 'Owner A',
+      name: 'Checklist School A',
+      city: 'Pune',
+      segment: 'School',
+    });
+    const { institute: instB } = store.createInstitute({
+      ownerUserId: 'uid-owner-b',
+      ownerEmail: 'owner-b@inst.test',
+      ownerName: 'Owner B',
+      name: 'Checklist School B',
+      city: 'Jaipur',
+      segment: 'Coaching',
+    });
+
+    const initial = await fetch(`${baseUrl}/api/tenants/${instA.id}/onboarding`, {
+      headers: { Authorization: 'Bearer tok-owner-a' },
+    });
+    assert.equal(initial.status, 200);
+    const initialJson = (await initial.json()) as {
+      onboarding: { version: number; items: Record<string, boolean> };
+    };
+    assert.equal(initialJson.onboarding.version, 0);
+
+    // Other tenant blocked (403)
+    const crossTenant = await fetch(`${baseUrl}/api/tenants/${instB.id}/onboarding`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+      body: JSON.stringify({ expectedVersion: 0, items: { '0': true } }),
+    });
+    assert.equal(crossTenant.status, 403);
+
+    // Save v0 -> v1 succeeds
+    const save1 = await fetch(`${baseUrl}/api/tenants/${instA.id}/onboarding`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+      body: JSON.stringify({ expectedVersion: 0, items: { '0': true, '1': true } }),
+    });
+    assert.equal(save1.status, 200);
+    const save1Json = (await save1.json()) as {
+      onboarding: { version: number; items: Record<string, boolean> };
+    };
+    assert.equal(save1Json.onboarding.version, 1);
+    assert.equal(save1Json.onboarding.items['1'], true);
+
+    // Stale v0 write conflicts (409 ONBOARDING_VERSION_CONFLICT) without clobbering v1
+    const staleWrite = await fetch(`${baseUrl}/api/tenants/${instA.id}/onboarding`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-owner-a' },
+      body: JSON.stringify({ expectedVersion: 0, items: { '0': false } }),
+    });
+    assert.equal(staleWrite.status, 409);
+    const conflictBody = (await staleWrite.json()) as { code: string; currentVersion: number };
+    assert.equal(conflictBody.code, 'ONBOARDING_VERSION_CONFLICT');
+    assert.equal(conflictBody.currentVersion, 1);
+
+    const reloaded = await fetch(`${baseUrl}/api/tenants/${instA.id}/onboarding`, {
+      headers: { Authorization: 'Bearer tok-owner-a' },
+    });
+    const reloadedJson = (await reloaded.json()) as {
+      onboarding: { version: number; items: Record<string, boolean> };
+    };
+    assert.equal(reloadedJson.onboarding.items['0'], true);
+  });
+});

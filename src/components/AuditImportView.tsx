@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Upload, FileSpreadsheet, AlertTriangle, CheckCircle2, RotateCcw, Server } from 'lucide-react';
 import {
+  applyCsvRowCellEdits,
   formatINR,
-  parseAndDedupeCsv,
+  inspectCsvImportTable,
+  MAX_CSV_IMPORT_BYTES,
+  MAX_CSV_IMPORT_ROWS,
   remapCsvColumns,
   type CsvImportAuditResult,
+  type CsvImportInspectionResult,
   type FeeAccountRecord,
   type LeadRecord,
 } from '../utils/revenueLogic';
-import { tenantApi } from '../lib/tenantApiClient';
+import { ApiRequestError, tenantApi } from '../lib/tenantApiClient';
 
 interface AuditImportViewProps {
   instituteId: string;
@@ -89,6 +93,13 @@ const SAMPLE_FEES_CSV = [
   'Ananya Shekhawat,Vikram Shekhawat,+91 90000 00016,Class 9-A,46500,46500,0,0,2026-12-10',
 ].join('\n');
 
+const SAMPLE_BAD_ROWS_CSV = [
+  'student,guardian,phone,course,source,value',
+  ',Sanjay Verma,+91 98765 11101,NEET 2027,Meta Ads,62000',
+  'Kavya Nair,Meera Nair,12345,JEE Main,Google Ads,64000',
+  'Rohan Kulkarni,,+91 98765 11103,Class 12 CET,Walk-in QR,=badformula',
+].join('\n');
+
 const COMPLIANCE_ITEMS = [
   'DPDP Act Data Processing Agreement (DPA) signed with Institute Fiduciary',
   'WhatsApp Business API number verified & 15+ English/Hindi templates approved',
@@ -114,8 +125,13 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
   const [csvText, setCsvText] = useState(isDemo ? SAMPLE_LEADS_CSV : 'student,guardian,phone,course,source,value\n');
   const [columnMap, setColumnMap] = useState<Record<string, string>>({});
   const [auditResult, setAuditResult] = useState<CsvImportAuditResult | null>(null);
+  const [inspection, setInspection] = useState<CsvImportInspectionResult | null>(null);
+  const [rowEdits, setRowEdits] = useState<Record<number, Record<string, string>>>({});
   const [importedBanner, setImportedBanner] = useState<string | null>(null);
   const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
+  const [checklistVersion, setChecklistVersion] = useState(0);
+  const [checklistSaving, setChecklistSaving] = useState(false);
+  const [checklistNotice, setChecklistNotice] = useState<string | null>(null);
   const [importJobs, setImportJobs] = useState<
     Array<{ id: string; mode: 'leads' | 'fees'; importedCount: number; duplicateCount: number; status: 'committed' | 'rolled_back'; createdAt: string }>
   >([]);
@@ -134,11 +150,22 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
 
     if (!isServerRbac || !instituteId) {
       setImportJobs([]);
+      setChecklistVersion(0);
       return;
     }
     try {
-      const res = await tenantApi.listImportJobs(instituteId);
-      setImportJobs(res.jobs);
+      const [jobsRes, obRes] = await Promise.all([
+        tenantApi.listImportJobs(instituteId),
+        tenantApi.getOnboardingChecklist(instituteId),
+      ]);
+      setImportJobs(jobsRes.jobs);
+      const nextChecked: Record<number, boolean> = {};
+      COMPLIANCE_ITEMS.forEach((_, idx) => {
+        if (obRes.onboarding.items[String(idx)]) nextChecked[idx] = true;
+      });
+      setCheckedItems(nextChecked);
+      setChecklistVersion(obRes.onboarding.version);
+      setChecklistNotice(null);
     } catch {
       setImportJobs([]);
     }
@@ -183,14 +210,22 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
           : 'student,guardian,phone,class,total,paid,due_date\n',
     );
     setAuditResult(null);
+    setInspection(null);
+    setRowEdits({});
     setImportedBanner(null);
   }
 
   function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 1_000_000) {
-      setImportedBanner('CSV file exceeds 1 MB. Split into batches of <= 100 rows.');
+    if (/\.xlsx?$/i.test(file.name)) {
+      setImportedBanner(
+        '.xlsx upload is disabled pending approved exceljs package installation (Rule 7; legacy SheetJS xlsx excluded due to advisories). Export CSV from Excel first.',
+      );
+      return;
+    }
+    if (file.size > MAX_CSV_IMPORT_BYTES) {
+      setImportedBanner(`CSV file exceeds ${Math.round(MAX_CSV_IMPORT_BYTES / 1000000)} MB maximum limit.`);
       return;
     }
     const reader = new FileReader();
@@ -198,6 +233,8 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
       if (typeof reader.result === 'string') {
         setCsvText(reader.result);
         setAuditResult(null);
+        setInspection(null);
+        setRowEdits({});
         setImportedBanner(`Loaded "${file.name}". Review column mappings below before running audit.`);
       }
     };
@@ -207,41 +244,79 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
     reader.readAsText(file);
   }
 
-  function handleAnalyzeCsv() {
+  function runInspectionOnCsv(sourceCsv: string) {
     try {
-      const normalized = remapCsvColumns(csvText, columnMap);
+      const normalized = remapCsvColumns(sourceCsv, columnMap);
       const existing = importType === 'leads' ? existingLeadPhones : existingFeePhones;
-      const result = parseAndDedupeCsv(normalized, existing, avgAdmissionValue, importType);
+      const checked = inspectCsvImportTable(normalized, existing, avgAdmissionValue, importType);
       setCsvText(normalized);
-      setAuditResult(result);
+      setInspection(checked);
+      setAuditResult({
+        importedCount: checked.validRows.length,
+        duplicateCount: checked.duplicateCount,
+        estimatedLeakageValue: checked.estimatedLeakageValue,
+        rows: checked.validRows,
+      });
+      const initialEdits: Record<number, Record<string, string>> = {};
+      for (const bad of checked.invalidRows) {
+        initialEdits[bad.dataRowIndex] = { ...bad.cells };
+      }
+      setRowEdits(initialEdits);
       setImportedBanner(null);
     } catch (e) {
+      setInspection(null);
       setAuditResult(null);
+      setRowEdits({});
       setImportedBanner(e instanceof Error ? e.message : 'Invalid CSV');
     }
   }
 
+  function handleAnalyzeCsv() {
+    runInspectionOnCsv(csvText);
+  }
+
+  function handleApplyInlineFixes() {
+    try {
+      const fixedCsv = applyCsvRowCellEdits(csvText, rowEdits);
+      runInspectionOnCsv(fixedCsv);
+    } catch (e) {
+      setImportedBanner(e instanceof Error ? e.message : 'Unable to apply inline row fixes.');
+    }
+  }
+
+  async function handleToggleChecklistItem(idx: number) {
+    const nextChecked = { ...checkedItems, [idx]: !checkedItems[idx] };
+    setCheckedItems(nextChecked);
+    if (!isServerRbac || !instituteId) return;
+    setChecklistSaving(true);
+    setChecklistNotice(null);
+    try {
+      const serialized: Record<string, boolean> = {};
+      COMPLIANCE_ITEMS.forEach((_, i) => {
+        serialized[String(i)] = Boolean(nextChecked[i]);
+      });
+      const res = await tenantApi.saveOnboardingChecklist(instituteId, {
+        expectedVersion: checklistVersion,
+        items: serialized,
+      });
+      setChecklistVersion(res.onboarding.version);
+      setChecklistNotice(`Saved onboarding checklist revision v${res.onboarding.version} on server.`);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 409) {
+        setChecklistNotice('Checklist updated concurrently by another admin. Reloading latest server state.');
+        await loadImportState();
+      } else {
+        setChecklistNotice(err instanceof Error ? err.message : 'Unable to save onboarding checklist.');
+      }
+    } finally {
+      setChecklistSaving(false);
+    }
+  }
+
   const invalidRowsPreview = useMemo(() => {
-    if (!auditResult) return [];
-    return auditResult.rows
-      .map((r, idx) => {
-        const missing: string[] = [];
-        if (!r.student) missing.push('student');
-        if (!r.guardian) missing.push('guardian');
-        if (!r.phone) missing.push('phone');
-        if (importType === 'fees') {
-          if (!r.class) missing.push('class');
-          if (!r.due_date) missing.push('due_date');
-          const t = Number(r.total);
-          const p = Number(r.paid ?? 0);
-          if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(p) || p < 0 || p > t) {
-            missing.push('valid total/paid');
-          }
-        }
-        return missing.length > 0 ? { rowNum: idx + 1, student: r.student || '(empty)', missing } : null;
-      })
-      .filter((x): x is { rowNum: number; student: string; missing: string[] } => Boolean(x));
-  }, [auditResult, importType]);
+    if (!inspection) return [];
+    return inspection.invalidRows;
+  }, [inspection]);
 
   const onboardingSteps = [
     { label: 'Institute Profile Configured', done: Boolean(instituteName.trim()) },
@@ -440,7 +515,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8F9FB] border border-slate-200 rounded-lg px-3 py-2 text-xs">
             <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-700">
-              <span>Upload `.csv` file (max 1 MB):</span>
+              <span>Upload `.csv` file (max 1 MB / {MAX_CSV_IMPORT_ROWS} rows):</span>
               <input
                 type="file"
                 accept=".csv,text/csv"
@@ -449,6 +524,9 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
                 className="text-xs file:mr-2 file:py-1 file:px-2.5 file:rounded file:border file:border-slate-200 file:bg-white file:text-slate-700 hover:file:bg-slate-50"
               />
             </label>
+            <span className="text-[11px] text-slate-500">
+              .xlsx parser awaits approved <code className="font-mono">exceljs</code> dependency (Rule 7).
+            </span>
           </div>
 
           {/* Interactive Column Mapper */}
@@ -525,6 +603,19 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
             >
               {isDemo ? 'Reset Sample CSV' : 'Clear to CSV headers'}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setImportType('leads');
+                setCsvText(SAMPLE_BAD_ROWS_CSV);
+                setAuditResult(null);
+                setInspection(null);
+                setRowEdits({});
+              }}
+              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+            >
+              Load 3-Bad-Row Sample
+            </button>
           </div>
 
           {auditResult && (
@@ -545,17 +636,72 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
                   </div>
                 </div>
               </div>
+              {inspection && inspection.formulaInjectionCells > 0 && (
+                <div className="bg-slate-100 border border-slate-200 rounded-lg p-3 text-xs text-slate-800">
+                  <strong>Formula Safety:</strong> {inspection.formulaInjectionCells} cell(s) starting with{' '}
+                  <code className="font-mono">=</code>, <code className="font-mono">+</code>,{' '}
+                  <code className="font-mono">-</code>, or <code className="font-mono">@</code> are treated strictly as literal text on import and escaped with a leading single quote on CSV export.
+                </div>
+              )}
               {invalidRowsPreview.length > 0 && (
-                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
-                  <div className="font-semibold inline-flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    {invalidRowsPreview.length} row(s) need correction before import:
-                  </div>
-                  {invalidRowsPreview.slice(0, 5).map((bad) => (
-                    <div key={bad.rowNum}>
-                      Row {bad.rowNum} ({bad.student}): missing/invalid {bad.missing.join(', ')}
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 text-xs text-amber-950 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold inline-flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {invalidRowsPreview.length} row(s) need inline correction before import:
                     </div>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={handleApplyInlineFixes}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F4C3A] rounded-md hover:bg-[#0B3B2D]"
+                    >
+                      Apply Inline Fixes &amp; Re-Validate
+                    </button>
+                  </div>
+                  <div className="space-y-2.5 max-h-80 overflow-y-auto">
+                    {invalidRowsPreview.map((bad) => {
+                      const edited = rowEdits[bad.dataRowIndex] ?? bad.cells;
+                      const editableCols = inspection?.headers ?? Object.keys(bad.cells);
+                      return (
+                        <div key={bad.dataRowIndex} className="bg-white border border-amber-200 rounded-lg p-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800">
+                            <span>Row #{bad.rowNumber}</span>
+                            <span className="text-[11px] font-normal text-red-700">
+                              {Object.values(bad.errors).join(' · ')}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {editableCols.map((col) => (
+                              <label key={col} className="block">
+                                <span className="text-[11px] font-mono text-slate-500">
+                                  {col}
+                                  {bad.errors[col] && <span className="text-red-600 ml-1">*</span>}
+                                </span>
+                                <input
+                                  aria-label={`Row ${bad.rowNumber} ${col}`}
+                                  value={edited[col] ?? ''}
+                                  onChange={(e) =>
+                                    setRowEdits((prev) => ({
+                                      ...prev,
+                                      [bad.dataRowIndex]: {
+                                        ...(prev[bad.dataRowIndex] ?? bad.cells),
+                                        [col]: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  className={`mt-0.5 w-full rounded border px-2 py-1 text-xs font-mono-num ${
+                                    bad.errors[col]
+                                      ? 'border-red-400 bg-red-50/40'
+                                      : 'border-slate-200 bg-white'
+                                  }`}
+                                />
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
               <div className="flex justify-end">
@@ -628,10 +774,9 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
               <label key={idx} className="flex items-start gap-3 py-3 cursor-pointer">
                 <input
                   type="checkbox"
+                  disabled={checklistSaving}
                   checked={Boolean(checkedItems[idx])}
-                  onChange={() =>
-                    setCheckedItems((prev) => ({ ...prev, [idx]: !prev[idx] }))
-                  }
+                  onChange={() => void handleToggleChecklistItem(idx)}
                   className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0F4C3A] focus:ring-[#0F4C3A]"
                 />
                 <span className={`text-xs leading-relaxed ${checkedItems[idx] ? 'text-slate-900 font-medium' : 'text-slate-600'}`}>
@@ -640,8 +785,16 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
               </label>
             ))}
           </div>
+          {checklistNotice && (
+            <div role="status" className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+              {checklistNotice}
+            </div>
+          )}
           <div className="pt-2 text-xs text-slate-500 leading-relaxed">
-            <strong>Note:</strong> Session-local verification checklist only (not persisted as legal sign-off). Humans stay in the loop for sensitive parent communication; escalate hardship immediately to the Principal.
+            <strong>Status:</strong>{' '}
+            {isServerRbac
+              ? `Persisted per-tenant checklist (server revision v${checklistVersion}) — operational activation state only, not external legal sign-off.`
+              : 'Demo mode: sign in to persist per-tenant onboarding state on the server. Humans stay in the loop for sensitive parent communication.'}
           </div>
         </div>
       </div>

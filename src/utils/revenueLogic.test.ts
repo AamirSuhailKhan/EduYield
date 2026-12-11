@@ -13,8 +13,14 @@ import {
   remapCsvColumns,
   formatReceiptText,
   buildReceiptsCsv,
+  buildLeadsCsv,
   findDuplicateLeadGroups,
   normalizeIndianMobile,
+  inspectCsvImportTable,
+  applyCsvRowCellEdits,
+  escapeCsvCell,
+  MAX_CSV_IMPORT_BYTES,
+  MAX_CSV_IMPORT_ROWS,
   type LeadRecord,
   type FeeAccountRecord,
   type Institute,
@@ -386,4 +392,81 @@ test('normalizeIndianMobile normalizes formats consistently and rejects invalid 
   assert.equal(groups.length, 1);
   assert.equal(groups[0].phoneKey, '9876543210');
   assert.equal(groups[0].count, 2);
+});
+
+test('inspectCsvImportTable & applyCsvRowCellEdits repair 3 bad rows inline, neutralize formulas, and enforce bounds', () => {
+  const dirtyCsv = [
+    'student,guardian,phone,course,source,value',
+    'Valid Student,Sanjay Rao,+91 9876500001,NEET,Meta Ads,60000',
+    ',Sanjay Verma,+91 9876511101,NEET,Meta Ads,62000',
+    'Kavya Nair,Meera Nair,12345,JEE,Google Ads,64000',
+    'Rohan Kulkarni,,+91 9876511103,CET,Walk-in QR,=badformula',
+  ].join('\n');
+
+  const initial = inspectCsvImportTable(dirtyCsv, [], 50000, 'leads');
+  assert.equal(initial.validRows.length, 1);
+  assert.equal(initial.invalidRows.length, 3);
+  assert.equal(initial.formulaInjectionCells, 1);
+  assert.ok(initial.invalidRows[0].errors.student);
+  assert.ok(initial.invalidRows[1].errors.phone);
+  assert.ok(initial.invalidRows[2].errors.guardian);
+  assert.ok(initial.invalidRows[2].errors.value);
+
+  const repairedCsv = applyCsvRowCellEdits(dirtyCsv, {
+    1: { student: 'Ananya Verma' },
+    2: { phone: '09876511102' },
+    3: { guardian: 'Priya Kulkarni', value: '55000' },
+  });
+  const verified = inspectCsvImportTable(repairedCsv, [], 50000, 'leads');
+  assert.equal(verified.invalidRows.length, 0);
+  assert.equal(verified.validRows.length, 4);
+
+  // Formula-injection fixture: treated as literal text on import, prefixed with single quote on export
+  const formulaCsv = [
+    'student,guardian,phone,course,source,value',
+    '"=CMD(""calc"")",@SUM(A1),+91 9876522201,+FormulaCourse,-WeirdSource,50000',
+  ].join('\n');
+  const formulaInspection = inspectCsvImportTable(formulaCsv, [], 50000, 'leads');
+  assert.equal(formulaInspection.invalidRows.length, 0);
+  assert.equal(formulaInspection.formulaInjectionCells, 4);
+  assert.equal(formulaInspection.validRows[0].student, '=CMD("calc")');
+
+  const exportedCsv = buildLeadsCsv([
+    {
+      id: 'l-form',
+      instituteId: 'inst-1',
+      studentName: formulaInspection.validRows[0].student,
+      guardianName: formulaInspection.validRows[0].guardian,
+      phone: formulaInspection.validRows[0].phone,
+      courseInterest: formulaInspection.validRows[0].course,
+      source: 'Meta Ads',
+      campaign: '@MaliciousCampaign',
+      stage: 'New',
+      temperature: 'Warm',
+      decisionMaker: 'Parent',
+      assignedTo: '-Inject',
+      createdAt: '2026-12-11T00:00:00Z',
+      firstContactedAt: null,
+      responseMinutes: null,
+      demoSlot: null,
+      feeValue: 50000,
+      lostReason: null,
+      preferredLanguage: 'Hindi',
+      lastNote: '',
+    },
+  ]);
+  assert.match(exportedCsv, /"'=CMD\(""calc""\)"/);
+  assert.match(exportedCsv, /'@SUM\(A1\)/);
+  assert.match(exportedCsv, /'\+FormulaCourse/);
+  assert.match(exportedCsv, /'-Inject/);
+  assert.equal(escapeCsvCell('+91 9876500001'), "'+91 9876500001");
+
+  // Enforce row-count and byte-size bounds
+  const oversizedBytes = 'a'.repeat(MAX_CSV_IMPORT_BYTES + 10);
+  assert.throws(() => inspectCsvImportTable(oversizedBytes, [], 50000, 'leads'), /exceeds 1 MB/);
+
+  const tooManyRows = ['student,guardian,phone']
+    .concat(Array.from({ length: MAX_CSV_IMPORT_ROWS + 1 }, (_, i) => `S${i},G${i},9876500001`))
+    .join('\n');
+  assert.throws(() => inspectCsvImportTable(tooManyRows, [], 50000, 'leads'), /exceeds 500 row limit/);
 });

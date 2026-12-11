@@ -26,6 +26,7 @@ import type {
   RefundRecord,
   ServerPaymentReceipt,
   SupportTicketRecord,
+  TenantOnboardingChecklist,
   TenantSubscriptionRecord,
 } from '../utils/tenantEngine';
 import type { FeeInstallmentPlanItem } from '../utils/installmentEngine';
@@ -526,6 +527,18 @@ export const tenantApi = {
     ),
   listCourses: (instituteId: string) =>
     authedJson<{ courses: CourseCatalogEntry[] }>(`/api/tenants/${encodeURIComponent(instituteId)}/courses`),
+  getOnboardingChecklist: (instituteId: string) =>
+    authedJson<{ onboarding: TenantOnboardingChecklist }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/onboarding`,
+    ),
+  saveOnboardingChecklist: (
+    instituteId: string,
+    payload: { expectedVersion: number; items: Record<string, boolean> },
+  ) =>
+    authedJson<{ onboarding: TenantOnboardingChecklist }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/onboarding`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+    ),
   addCourse: (instituteId: string, payload: { name: string; batchCode: string; annualFeeInr: number }) =>
     authedJson<{ course: CourseCatalogEntry }>(`/api/tenants/${encodeURIComponent(instituteId)}/courses`, {
       method: 'POST',

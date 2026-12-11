@@ -421,8 +421,20 @@ export function buildDailyFounderDigest(
   return `${institute.name} — Daily Revenue Desk Digest\n1) ${line1}\n2) ${line2}\n3) ${line3}`;
 }
 
+export const MAX_CSV_IMPORT_BYTES = 1_000_000;
+export const MAX_CSV_IMPORT_ROWS = 500;
+
+/** Returns true if a text cell starts with spreadsheet formula trigger characters (=, +, -, @, tab, CR). */
+export function hasFormulaInjectionPrefix(value: unknown): boolean {
+  const raw = value === null || value === undefined ? '' : String(value);
+  return /^[=+\-@\t\r]/.test(raw);
+}
+
 function parseRawCsvRows(csvText: string): string[][] {
-  if (csvText.length > 1_000_000) throw new Error('CSV exceeds 1 MB. Split into smaller files.');
+  const byteSize = typeof Buffer !== 'undefined' ? Buffer.byteLength(csvText, 'utf8') : csvText.length;
+  if (byteSize > MAX_CSV_IMPORT_BYTES) {
+    throw new Error('CSV exceeds 1 MB maximum import limit. Split into smaller files.');
+  }
   const parsed: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -467,6 +479,9 @@ function parseRawCsvRows(csvText: string): string[][] {
   }
   if (quoted) throw new Error('Unclosed CSV quote.');
   if (field || row.length || closed) pushRow();
+  if (parsed.length - 1 > MAX_CSV_IMPORT_ROWS) {
+    throw new Error(`CSV exceeds ${MAX_CSV_IMPORT_ROWS} row limit per upload. Split into smaller batches.`);
+  }
   return parsed;
 }
 
@@ -581,12 +596,177 @@ export function parseAndDedupeCsv(
   const hasDue=headers.includes('due')||headers.includes('outstanding');
   const explicitDueSum=rows.reduce((sum,r)=>{
     if(!hasDue)return sum;
-    const due=Number(r.due ?? r.outstanding);
+    const rawDue = String(r.due ?? r.outstanding ?? '');
+    if (hasFormulaInjectionPrefix(rawDue)) throw new Error('Invalid due amount in CSV.');
+    const due=Number(rawDue);
     if(!Number.isFinite(due)||due<0) throw new Error('Invalid due amount in CSV.');
     return sum+due;
   },0);
   const estimatedLeakageValue=hasDue?explicitDueSum:Math.round(rows.length*0.02*Math.max(0,avgValuePerRecord));
   return {importedCount:rows.length,duplicateCount,estimatedLeakageValue,rows};
+}
+
+export interface CsvRowEditTarget {
+  dataRowIndex: number; // 0-based index into data rows (rowNumber - 2)
+  rowNumber: number; // 1-based line number (header = 1, first data row = 2)
+  cells: Record<string, string>;
+  errors: Record<string, string>;
+}
+
+export interface CsvImportInspectionResult {
+  headers: string[];
+  totalRows: number;
+  validRows: Record<string, string>[];
+  invalidRows: CsvRowEditTarget[];
+  duplicateCount: number;
+  estimatedLeakageValue: number;
+  formulaInjectionCells: number;
+}
+
+/**
+ * Inspects CSV rows without throwing on the first cell error so the UI can render an
+ * inline failed-row editor and count formula-prefixed text cells before import.
+ */
+export function inspectCsvImportTable(
+  csvText: string,
+  existingPhones: string[],
+  avgValuePerRecord: number,
+  mode: 'leads' | 'fees' = 'leads',
+): CsvImportInspectionResult {
+  const parsed = parseRawCsvRows(csvText);
+  if (parsed.length < 2) {
+    return {
+      headers: parsed[0] ?? [],
+      totalRows: 0,
+      validRows: [],
+      invalidRows: [],
+      duplicateCount: 0,
+      estimatedLeakageValue: 0,
+      formulaInjectionCells: 0,
+    };
+  }
+  const headers = parsed[0].map((h) => h.toLowerCase());
+  if (
+    headers.some((h) => !h || ['__proto__', 'constructor', 'prototype'].includes(h)) ||
+    new Set(headers).size !== headers.length
+  ) {
+    throw new Error('Invalid or duplicate CSV column names.');
+  }
+  if (!headers.includes('phone')) throw new Error('CSV requires a phone column.');
+
+  const seen = new Set(
+    mode === 'fees'
+      ? existingPhones
+      : existingPhones.map((p) => normalizeIndianMobile(p) ?? p.replace(/\D/g, '').slice(-10)),
+  );
+  const validRows: Record<string, string>[] = [];
+  const invalidRows: CsvRowEditTarget[] = [];
+  let duplicateCount = 0;
+  let formulaInjectionCells = 0;
+
+  for (let i = 1; i < parsed.length; i++) {
+    const rawRow = parsed[i];
+    if (rawRow.length !== headers.length) {
+      throw new Error(`CSV row ${i + 1} has the wrong number of columns.`);
+    }
+    const entry = Object.fromEntries(headers.map((h, j) => [h, rawRow[j] ?? '']));
+    for (const [col, val] of Object.entries(entry)) {
+      if (col !== 'phone' && hasFormulaInjectionPrefix(val)) {
+        formulaInjectionCells += 1;
+      }
+    }
+
+    const errors: Record<string, string> = {};
+    if (!entry.student?.trim()) errors.student = 'Student name is required.';
+    if (!entry.guardian?.trim()) errors.guardian = 'Guardian name is required.';
+    const canonicalPhone = normalizeIndianMobile(entry.phone);
+    if (!canonicalPhone) errors.phone = 'Valid 10-digit Indian mobile (6–9) required.';
+
+    if (mode === 'fees') {
+      if (!entry['class']?.trim()) errors['class'] = 'Class/Batch required.';
+      if (!entry.due_date?.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(entry.due_date.trim())) {
+        errors.due_date = 'Due date YYYY-MM-DD required.';
+      }
+      const rawTotal = entry.total?.trim() || '';
+      const rawPaid = (entry.paid ?? '0').trim();
+      const total = hasFormulaInjectionPrefix(rawTotal) ? Number.NaN : Number(rawTotal);
+      const paid = hasFormulaInjectionPrefix(rawPaid) ? Number.NaN : Number(rawPaid || '0');
+      if (!Number.isFinite(total) || total <= 0) errors.total = 'Total fee > 0 required.';
+      if (!Number.isFinite(paid) || paid < 0 || (Number.isFinite(total) && paid > total)) {
+        errors.paid = 'Paid amount must be between 0 and total.';
+      }
+    } else if (entry.value?.trim()) {
+      const feeVal = hasFormulaInjectionPrefix(entry.value) ? Number.NaN : Number(entry.value.trim());
+      if (!Number.isFinite(feeVal) || feeVal < 0) {
+        errors.value = 'Fee value must be a non-negative number.';
+      }
+    }
+
+    if (Object.keys(errors).length > 0) {
+      invalidRows.push({ dataRowIndex: i - 1, rowNumber: i + 1, cells: entry, errors });
+      continue;
+    }
+
+    const key =
+      mode === 'fees'
+        ? feeImportKey(canonicalPhone!, entry.student, entry['class'], entry.due_date)
+        : canonicalPhone!;
+    if (seen.has(key)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seen.add(key);
+    validRows.push(entry);
+  }
+
+  const hasDue = headers.includes('due') || headers.includes('outstanding');
+  const explicitDueSum = validRows.reduce((sum, r) => {
+    if (!hasDue) return sum;
+    const due = Number(r.due ?? r.outstanding);
+    return Number.isFinite(due) && due >= 0 ? sum + due : sum;
+  }, 0);
+  const estimatedLeakageValue = hasDue
+    ? explicitDueSum
+    : Math.round(validRows.length * 0.02 * Math.max(0, avgValuePerRecord));
+
+  return {
+    headers,
+    totalRows: parsed.length - 1,
+    validRows,
+    invalidRows,
+    duplicateCount,
+    estimatedLeakageValue,
+    formulaInjectionCells,
+  };
+}
+
+/**
+ * Applies structured inline cell edits by 0-based data row index and returns updated CSV
+ * without mutating raw CSV outside the edited cells.
+ */
+export function applyCsvRowCellEdits(
+  csvText: string,
+  editsByDataRowIndex: Record<number, Record<string, string>>,
+): string {
+  const parsed = parseRawCsvRows(csvText);
+  if (parsed.length === 0) return csvText;
+  const headers = parsed[0].map((h) => h.toLowerCase());
+  const lines = [parsed[0].map(serializeCsvCellRaw).join(',')];
+
+  for (let i = 1; i < parsed.length; i++) {
+    const dataIdx = i - 1;
+    const rowEdits = editsByDataRowIndex[dataIdx];
+    const row = [...parsed[i]];
+    if (rowEdits) {
+      headers.forEach((header, colIdx) => {
+        if (Object.prototype.hasOwnProperty.call(rowEdits, header)) {
+          row[colIdx] = rowEdits[header];
+        }
+      });
+    }
+    lines.push(row.map((cell) => serializeCsvCellRaw(cell ?? '')).join(','));
+  }
+  return lines.join('\n');
 }
 
 // Same guardian can have multiple students and multiple fee demands.

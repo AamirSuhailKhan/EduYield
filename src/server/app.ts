@@ -1345,6 +1345,51 @@ export function createApp(options: AppOptions = {}) {
     },
   );
 
+  app.get('/api/tenants/:instituteId/onboarding', requireTenantPermission('tenant:view'), (req, res) => {
+    res.json({ onboarding: store.getOnboardingChecklist(String(req.params.instituteId)) });
+  });
+
+  app.put('/api/tenants/:instituteId/onboarding', requireTenantPermission('tenant:manage'), (req, res) => {
+    try {
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const expectedVersion = Number(req.body?.expectedVersion);
+      if (!Number.isInteger(expectedVersion) || expectedVersion < 0) {
+        res.status(400).json({ error: 'expectedVersion must be a non-negative integer.' });
+        return;
+      }
+      const rawItems = req.body?.items;
+      if (!rawItems || typeof rawItems !== 'object' || Array.isArray(rawItems)) {
+        res.status(400).json({ error: 'items must be a key/boolean map.' });
+        return;
+      }
+      const items: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(rawItems as Record<string, unknown>)) {
+        items[k] = Boolean(v);
+      }
+      const onboarding = store.saveOnboardingChecklist({
+        instituteId: String(req.params.instituteId),
+        expectedVersion,
+        items,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ onboarding });
+    } catch (err) {
+      if (err instanceof Error && 'statusCode' in err && (err as { statusCode?: unknown }).statusCode === 409) {
+        const conflictErr = err as Error & { currentVersion?: number; expectedVersion?: number };
+        res.status(409).json({
+          error: conflictErr.message,
+          code: 'ONBOARDING_VERSION_CONFLICT',
+          currentVersion: conflictErr.currentVersion ?? null,
+          expectedVersion: conflictErr.expectedVersion ?? null,
+        });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save onboarding checklist.' });
+    }
+  });
+
   app.get('/api/tenants/:instituteId/courses', requireTenantPermission('tenant:view'), (req, res) => {
     res.json({ courses: store.listCourses(String(req.params.instituteId)) });
   });
