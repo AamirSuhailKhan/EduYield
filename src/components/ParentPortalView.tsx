@@ -3,7 +3,11 @@ import { Receipt, CalendarClock, ShieldAlert, MessageSquareHeart, CheckCircle2, 
 import { computeFeeDue, formatINR, formatReceiptText, type FeeAccountRecord } from '../utils/revenueLogic';
 import type { PaymentReceipt } from '../lib/firestoreStore';
 import type { ParentSupportRequest } from '../utils/tenantEngine';
-import type { FeeInstallmentPlanItem } from '../utils/installmentEngine';
+import {
+  allocatePaidToInstallments,
+  buildInstallmentSchedule,
+  type FeeInstallmentPlanItem,
+} from '../utils/installmentEngine';
 import { tenantApi } from '../lib/tenantApiClient';
 
 interface ParentPortalViewProps {
@@ -14,6 +18,7 @@ interface ParentPortalViewProps {
   accounts: FeeAccountRecord[];
   payments: PaymentReceipt[];
   persistedRequests?: ParentSupportRequest[];
+  demoInstallmentPlans?: Record<string, { count: number; startDate: string }>;
   onSubmitParentRequest: (
     account: FeeAccountRecord,
     type: 'callback' | 'payment_plan' | 'dispute' | 'assistance',
@@ -23,6 +28,7 @@ interface ParentPortalViewProps {
 
 interface LocalParentReq {
   id: string;
+  studentAccountId: string;
   studentName: string;
   type: 'callback' | 'payment_plan' | 'dispute' | 'assistance';
   message: string;
@@ -37,6 +43,7 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
   accounts,
   payments,
   persistedRequests = [],
+  demoInstallmentPlans,
   onSubmitParentRequest,
 }) => {
   const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0]?.id ?? '');
@@ -56,8 +63,32 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
   );
 
   useEffect(() => {
-    if (!isServerRbac || !instituteId || !activeAccount) {
+    if (!activeAccount) {
       setInstallmentItems([]);
+      return;
+    }
+    if (!isServerRbac || !instituteId) {
+      const plan = demoInstallmentPlans?.[activeAccount.id];
+      if (!plan) {
+        setInstallmentItems([]);
+        return;
+      }
+      try {
+        const schedule = buildInstallmentSchedule({
+          totalFee: activeAccount.totalFee,
+          concessionAmount: activeAccount.concessionAmount,
+          count: plan.count,
+          startDate: plan.startDate,
+        });
+        setInstallmentItems(
+          allocatePaidToInstallments({
+            schedule,
+            paidAmount: activeAccount.paidAmount,
+          }),
+        );
+      } catch {
+        setInstallmentItems([]);
+      }
       return;
     }
     let active = true;
@@ -78,7 +109,7 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
     return () => {
       active = false;
     };
-  }, [isServerRbac, instituteId, activeAccount]);
+  }, [isServerRbac, instituteId, activeAccount, demoInstallmentPlans]);
 
   async function handleSavePreferences(e: React.FormEvent) {
     e.preventDefault();
@@ -119,7 +150,11 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
         createdAt: r.createdAt,
       }));
     const localItems = submittedReqs
-      .filter((r) => !serverItems.some((s) => s.message === r.message && s.type === r.type))
+      .filter(
+        (r) =>
+          r.studentAccountId === activeAccount.id &&
+          !serverItems.some((s) => s.message === r.message && s.type === r.type),
+      )
       .map((r) => ({
         id: r.id,
         studentName: r.studentName,
@@ -157,6 +192,7 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
     setSubmittedReqs((prev) => [
       {
         id: `preq-${Date.now()}`,
+        studentAccountId: activeAccount.id,
         studentName: activeAccount.studentName,
         type: reqType,
         message: clean,

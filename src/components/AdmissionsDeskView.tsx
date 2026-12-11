@@ -48,6 +48,7 @@ interface AdmissionsDeskViewProps {
   onTriggerReactivation: (count: number) => void;
   onConvertToFeeAccount?: (lead: LeadRecord) => void;
   onBulkAssign?: (leadIds: string[], assigneeName: string) => Promise<boolean>;
+  getLastError?: () => string | null;
 }
 
 const STAGE_FILTERS: Array<'All' | LeadStage> = [
@@ -92,6 +93,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   onTriggerReactivation,
   onConvertToFeeAccount,
   onBulkAssign,
+  getLastError,
 }) => {
   const [stageFilter, setStageFilter] = useState<'All' | LeadStage>('All');
   const [branchFilter, setBranchFilter] = useState<string>('All');
@@ -259,6 +261,8 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       setConfirmOverrideMode(false);
       setDuplicateOverrideReason('');
       setShowAddModal(false);
+    } else {
+      setFormError(getLastError?.() || 'Could not save admission lead. Check details and try again.');
     }
   }
 
@@ -281,6 +285,8 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       setDemoSlotInput('');
       setDemoNote('');
       setDemoError(null);
+    } else {
+      setDemoError(getLastError?.() || 'Could not update demo schedule. Check permissions and try again.');
     }
   }
 
@@ -307,6 +313,8 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       setCloseTarget(null);
       setCloseNote('');
       setCloseError(null);
+    } else {
+      setCloseError(getLastError?.() || 'Could not save outcome stage. Check permissions and try again.');
     }
   }
 
@@ -363,6 +371,10 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
             type="button"
             onClick={() => {
               setFormError(null);
+              setDuplicateConflictLead(null);
+              setConfirmOverrideMode(false);
+              setDuplicateOverrideReason('');
+              setBranchIdInput(branches[0]?.id ?? '');
               setFeeValue(String(defaultFeeValue || 55000));
               setShowAddModal(true);
             }}
@@ -735,7 +747,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
             <tbody className="divide-y divide-slate-100 text-sm">
               {filteredLeads.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 px-4 text-center text-slate-500">
+                  <td colSpan={onBulkAssign ? 7 : 6} className="py-12 px-4 text-center text-slate-500">
                     <p className="font-medium text-slate-700">No leads match this filter.</p>
                     <p className="text-xs mt-1">Adjust your stage filter or add a new inbound enquiry.</p>
                   </td>

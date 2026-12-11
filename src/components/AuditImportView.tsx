@@ -611,6 +611,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
                 setAuditResult(null);
                 setInspection(null);
                 setRowEdits({});
+                setImportedBanner(null);
               }}
               className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
             >

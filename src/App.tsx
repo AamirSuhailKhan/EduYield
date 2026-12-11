@@ -120,6 +120,7 @@ function EduYieldWorkspace() {
   const [showLanding, setShowLanding] = useState(window.location.pathname !== '/workspace');
   const busy = useRef(false);
   const generation = useRef(0);
+  const lastErrorRef = useRef<string | null>(null);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceCity, setWorkspaceCity] = useState('');
   const [workspaceSegment, setWorkspaceSegment] = useState<Institute['segment']>('Coaching');
@@ -165,8 +166,16 @@ function EduYieldWorkspace() {
     const close = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMobileNavOpen(false);
     };
+    const mql = window.matchMedia('(min-width: 1024px)');
+    const onDesktop = (evt: MediaQueryListEvent) => {
+      if (evt.matches) setMobileNavOpen(false);
+    };
     window.addEventListener('keydown', close);
-    return () => window.removeEventListener('keydown', close);
+    mql.addEventListener('change', onDesktop);
+    return () => {
+      window.removeEventListener('keydown', close);
+      mql.removeEventListener('change', onDesktop);
+    };
   }, [mobileNavOpen]);
   const [role, setRole] = useState<UserRole>('Owner');
 
@@ -179,6 +188,7 @@ function EduYieldWorkspace() {
   const [interactions, setInteractions] = useState<TimelineInteraction[]>(SEED_INTERACTIONS);
   const [payments, setPayments] = useState<PaymentReceipt[]>([]);
   const [parentRequests, setParentRequests] = useState<ParentSupportRequest[]>([]);
+  const [demoInstallmentPlans, setDemoInstallmentPlans] = useState<Record<string, { count: number; startDate: string }>>({});
   const [workspaceBranches, setWorkspaceBranches] = useState<ServerBranchEntry[]>([]);
   const [workspaceSessions, setWorkspaceSessions] = useState<ServerWorkspaceResponse['sessions']>([]);
   const [accountStatus, setAccountStatus] = useState<InstituteLifecycleStatus>('active');
@@ -202,6 +212,7 @@ function EduYieldWorkspace() {
     setInteractions(SEED_INTERACTIONS);
     setPayments([]);
     setParentRequests([]);
+    setDemoInstallmentPlans({});
     setWorkspaceBranches([]);
     setWorkspaceSessions([]);
     setAccountStatus('active');
@@ -575,12 +586,15 @@ function EduYieldWorkspace() {
     setSaving(true);
     setAuthError(null);
     setNotice(null);
+    lastErrorRef.current = null;
     try {
       await action();
       setNotice(user ? 'Workspace action completed.' : 'Demo updated (not saved).');
       return true;
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Save failed. No changes confirmed.');
+      const msg = err instanceof Error ? err.message : 'Save failed. No changes confirmed.';
+      lastErrorRef.current = msg;
+      setAuthError(msg);
       return false;
     } finally {
       busy.current = false;
@@ -1139,10 +1153,33 @@ function EduYieldWorkspace() {
 
   function handleResolveParentRequest(requestId: string, resolutionNote: string): Promise<boolean> {
     return run(async () => {
+      const note = resolutionNote.trim() || 'Reviewed and actioned by Fee Desk.';
       if (user && serverRbacMode && activeInstitute) {
-        await tenantApi.resolveParentRequest(activeInstitute.id, requestId, resolutionNote);
+        await tenantApi.resolveParentRequest(activeInstitute.id, requestId, note);
         await refreshServerWorkspace(activeInstitute.id);
+        return;
       }
+      if (user) {
+        throw new Error('Server RBAC API is required to resolve guardian requests.');
+      }
+      const targetReq = parentRequests.find((r) => r.id === requestId);
+      if (!targetReq) throw new Error('Guardian request not found.');
+      setParentRequests((prev) =>
+        prev.map((r) =>
+          r.id === requestId ? { ...r, status: 'resolved', resolutionNote: note } : r,
+        ),
+      );
+      setInteractions((prev) => [
+        auditRecord({
+          instituteId: activeInstitute.id,
+          entityId: targetReq.studentAccountId,
+          entityType: 'fee',
+          channel: 'Audit',
+          outcome: 'Guardian request resolved',
+          summary: note,
+        }),
+        ...prev,
+      ]);
     });
   }
 
@@ -1151,7 +1188,32 @@ function EduYieldWorkspace() {
       if (user && serverRbacMode && activeInstitute) {
         await tenantApi.saveInstallmentPlan(activeInstitute.id, accountId, { count, startDate });
         await refreshServerWorkspace(activeInstitute.id);
+        return;
       }
+      if (user) {
+        throw new Error('Server RBAC API is required to save installment plans.');
+      }
+      const targetAcc = instituteFees.find((f) => f.id === accountId);
+      if (!targetAcc) throw new Error('Fee account not found.');
+      if (!Number.isInteger(count) || count < 1 || count > 12) {
+        throw new Error('Installment count must be between 1 and 12.');
+      }
+      overdueDays(startDate);
+      setDemoInstallmentPlans((prev) => ({
+        ...prev,
+        [accountId]: { count, startDate },
+      }));
+      setInteractions((prev) => [
+        auditRecord({
+          instituteId: activeInstitute.id,
+          entityId: accountId,
+          entityType: 'fee',
+          channel: 'Audit',
+          outcome: `Saved ${count}-part installment plan`,
+          summary: `Installment schedule starting ${startDate} configured for ${targetAcc.studentName}.`,
+        }),
+        ...prev,
+      ]);
     });
   }
 
@@ -1828,6 +1890,7 @@ function EduYieldWorkspace() {
               }}
               onConvertToFeeAccount={handleConvertLeadToFee}
               onBulkAssign={handleBulkAssignLeads}
+              getLastError={() => lastErrorRef.current}
             />
           )}
 
@@ -1855,6 +1918,7 @@ function EduYieldWorkspace() {
               onResolveParentRequest={handleResolveParentRequest}
               onSaveInstallmentPlan={handleSaveInstallmentPlan}
               onInitiatePaymentIntent={handleInitiatePaymentIntent}
+              getLastError={() => lastErrorRef.current}
             />
           )}
 
@@ -1943,6 +2007,7 @@ function EduYieldWorkspace() {
               accounts={instituteFees}
               payments={institutePayments}
               persistedRequests={parentRequests}
+              demoInstallmentPlans={demoInstallmentPlans}
               onSubmitParentRequest={(acc, type, message) => {
                 if (user && serverRbacMode && activeInstitute) {
                   void run(async () => {
@@ -1953,18 +2018,32 @@ function EduYieldWorkspace() {
                     });
                     await refreshServerWorkspace(activeInstitute.id);
                   });
-                } else if (type === 'dispute' && !acc.holdSensitive) {
-                  void handleToggleHold(acc.id, true, `Guardian dispute via portal: ${message}`);
                 } else {
-                  appendAudit({
+                  const cleanMsg = message.trim().slice(0, 600);
+                  const createdReq: ParentSupportRequest = {
+                    id: id('preq'),
                     instituteId: activeInstitute.id,
-                    entityId: acc.id,
-                    entityType: 'fee',
-                    channel: 'Audit',
-                    actor: acc.guardianName,
-                    outcome: `Parent portal ${type}`,
-                    summary: message,
-                  });
+                    studentAccountId: acc.id,
+                    type,
+                    message: cleanMsg,
+                    status: 'open',
+                    createdAt: new Date().toISOString(),
+                    createdBy: acc.guardianName,
+                  };
+                  setParentRequests((prev) => [createdReq, ...prev]);
+                  if (type === 'dispute' && !acc.holdSensitive) {
+                    void handleToggleHold(acc.id, true, `Guardian dispute via portal: ${cleanMsg}`);
+                  } else {
+                    appendAudit({
+                      instituteId: activeInstitute.id,
+                      entityId: acc.id,
+                      entityType: 'fee',
+                      channel: 'Audit',
+                      actor: acc.guardianName,
+                      outcome: `Parent portal ${type}`,
+                      summary: cleanMsg,
+                    });
+                  }
                 }
               }}
             />

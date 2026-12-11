@@ -684,8 +684,10 @@ export function inspectCsvImportTable(
 
     if (mode === 'fees') {
       if (!entry['class']?.trim()) errors['class'] = 'Class/Batch required.';
-      if (!entry.due_date?.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(entry.due_date.trim())) {
-        errors.due_date = 'Due date YYYY-MM-DD required.';
+      const rawDueDate = entry.due_date?.trim() || '';
+      const parsedDueMs = /^\d{4}-\d{2}-\d{2}$/.test(rawDueDate) ? Date.parse(`${rawDueDate}T00:00:00Z`) : Number.NaN;
+      if (!Number.isFinite(parsedDueMs) || new Date(parsedDueMs).toISOString().slice(0, 10) !== rawDueDate) {
+        errors.due_date = 'Valid calendar date YYYY-MM-DD required.';
       }
       const rawTotal = entry.total?.trim() || '';
       const rawPaid = (entry.paid ?? '0').trim();
@@ -694,6 +696,13 @@ export function inspectCsvImportTable(
       if (!Number.isFinite(total) || total <= 0) errors.total = 'Total fee > 0 required.';
       if (!Number.isFinite(paid) || paid < 0 || (Number.isFinite(total) && paid > total)) {
         errors.paid = 'Paid amount must be between 0 and total.';
+      }
+      if (headers.includes('due') || headers.includes('outstanding')) {
+        const rawDue = String(entry.due ?? entry.outstanding ?? '').trim();
+        const dueNum = !rawDue || hasFormulaInjectionPrefix(rawDue) ? Number.NaN : Number(rawDue);
+        if (!Number.isFinite(dueNum) || dueNum < 0) {
+          errors[headers.includes('due') ? 'due' : 'outstanding'] = 'Due amount must be a non-negative number.';
+        }
       }
     } else if (entry.value?.trim()) {
       const feeVal = hasFormulaInjectionPrefix(entry.value) ? Number.NaN : Number(entry.value.trim());

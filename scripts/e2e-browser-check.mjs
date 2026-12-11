@@ -94,14 +94,14 @@ class CdpClient {
     });
   }
 
-  send(method, params = {}, sessionId = undefined) {
+  send(method, params = {}, sessionId = undefined, timeoutMs = 25000) {
     const id = this.nextId++;
     const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`CDP timeout calling ${method}`));
-      }, 10000);
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (val) => {
           clearTimeout(timer);
@@ -484,15 +484,334 @@ try {
     }
   }
 
+  // Restore Desktop 1440x900 viewport for end-to-end interactive workflow verification
+  await cdp.send(
+    'Emulation.setDeviceMetricsOverride',
+    { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false },
+    sessionId,
+  );
+  await new Promise((r) => setTimeout(r, 150));
+
+  const runtimePrelude = `
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const setControlValue = (el, value) => {
+        if (!el) throw new Error('Missing form control');
+        const proto = el.tagName === 'TEXTAREA'
+          ? HTMLTextAreaElement.prototype
+          : el.tagName === 'SELECT'
+            ? HTMLSelectElement.prototype
+            : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (!setter) throw new Error('Missing value setter for ' + el.tagName);
+        setter.call(el, value);
+        el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+        if (el.tagName !== 'SELECT') el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const findButton = (label, root = document) =>
+        Array.from(root.querySelectorAll('button')).find(
+          (b) => !b.disabled && ((b.textContent || '').trim() === label || (b.textContent || '').includes(label)),
+        );
+      const clickNav = async (label) => {
+        const navBtn = Array.from(document.querySelectorAll('aside nav button')).find(
+          (b) => (b.textContent || '').includes(label),
+        );
+        if (!navBtn) throw new Error('Nav button not found: ' + label);
+        navBtn.click();
+        await wait(200);
+      };
+      const activeDialog = () =>
+        Array.from(document.querySelectorAll('[role="dialog"]')).find((el) => el.getClientRects().length > 0) || null;
+      const waitForCondition = async (fn, desc, timeoutMs = 4000) => {
+        const start = Date.now();
+        while (Date.now() - start < timeoutMs) {
+          const val = fn();
+          if (val) return val;
+          await wait(40);
+        }
+        const dlg = activeDialog()?.textContent?.slice(0, 260) || 'none';
+        throw new Error('Timed out waiting for: ' + desc + ' | dialog=' + dlg);
+      };
+  `;
+
+  const overviewResetOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      await clickNav('Overview');
+      const winSelect = document.querySelector('select[aria-label="Filter by lead date window"]');
+      setControlValue(winSelect, '7d');
+      await wait(100);
+      const resetFilterBtn = await waitForCondition(() => findButton('Reset Filters'), 'Overview Reset Filters button');
+      resetFilterBtn.click();
+      await wait(100);
+      if (winSelect.value !== 'all') throw new Error('Overview Reset Filters failed');
+      return true;
+    `,
+  );
+
+  const admissionsLifecycleAndDupCheckOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      await clickNav('Admissions Desk');
+      findButton('Add Lead').click();
+      await waitForCondition(() => document.getElementById('lead-student'), 'Add Lead dialog');
+      setControlValue(document.getElementById('lead-student'), 'Nikhil Joshi');
+      setControlValue(document.getElementById('lead-guardian'), 'Ramesh Joshi');
+      setControlValue(document.getElementById('lead-phone'), '+91 97111 22334');
+      setControlValue(document.getElementById('lead-course'), 'NEET Target 2027');
+      setControlValue(document.getElementById('lead-value'), '68000');
+      await wait(50);
+      findButton('Save & Start 5m SLA').click();
+
+      const nikhilRow = await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi')),
+        'Nikhil Joshi lead row',
+      );
+      findButton('Log Call', nikhilRow).click();
+      await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi') && tr.textContent?.includes('Contacted')),
+        'Nikhil Joshi Contacted stage',
+      );
+      const nikhilRow2 = Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi'));
+      findButton('Book Demo', nikhilRow2).click();
+      const demoInput = await waitForCondition(() => document.getElementById('demo-slot-input'), 'Book Demo input');
+      setControlValue(demoInput, '2026-12-20 11:00 AM');
+      await wait(40);
+      findButton('Confirm Slot').click();
+      await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi') && tr.textContent?.includes('Demo Booked')),
+        'Nikhil Joshi Demo Booked stage',
+      );
+      const nikhilRow3 = Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi'));
+      findButton('Admit', nikhilRow3).click();
+      await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi') && tr.textContent?.includes('Create Fee Ledger')),
+        'Create Fee Ledger button',
+      );
+
+      // Verify Duplicate Lead conflict warning & clean state reset on close+reopen
+      findButton('Add Lead').click();
+      await waitForCondition(() => document.getElementById('lead-student'), 'Duplicate check Add Lead dialog');
+      setControlValue(document.getElementById('lead-student'), 'Duplicate Sibling');
+      setControlValue(document.getElementById('lead-guardian'), 'Ramesh Joshi');
+      setControlValue(document.getElementById('lead-phone'), '09711122334');
+      setControlValue(document.getElementById('lead-course'), 'JEE');
+      await wait(50);
+      findButton('Save & Start 5m SLA').click();
+      await waitForCondition(
+        () => {
+          const dialog = document.querySelector('[role="dialog"][aria-labelledby="add-lead-title"]');
+          return dialog && dialog.textContent?.includes('Duplicate guardian mobile in this institute') && dialog.textContent?.includes('Create anyway');
+        },
+        'Duplicate conflict alert',
+      );
+      findButton('Cancel', document.querySelector('[role="dialog"][aria-labelledby="add-lead-title"]')).click();
+      await waitForCondition(() => !document.querySelector('[role="dialog"][aria-labelledby="add-lead-title"]'), 'Close Add Lead modal');
+      findButton('Add Lead').click();
+      const reopened = await waitForCondition(() => document.querySelector('[role="dialog"][aria-labelledby="add-lead-title"]'), 'Reopen Add Lead modal');
+      if (reopened.textContent?.includes('Duplicate guardian mobile in this institute')) {
+        throw new Error('Stale duplicate alert leaked on modal reopen');
+      }
+      findButton('Cancel', reopened).click();
+      await waitForCondition(() => !document.querySelector('[role="dialog"][aria-labelledby="add-lead-title"]'), 'Close clean Add Lead modal');
+
+      // Convert Nikhil Joshi -> Fee Desk prefill modal
+      const nikhilRow4 = Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi'));
+      findButton('Create Fee Ledger', nikhilRow4).click();
+      return true;
+    `,
+  );
+
+  const feePayHoldAndInstallmentOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      const feeModal = await waitForCondition(
+        () => {
+          const d = document.querySelector('[role="dialog"][aria-label="Add fee account"]');
+          return d && document.getElementById('fee-stu')?.value === 'Nikhil Joshi' ? d : null;
+        },
+        'Prefilled Fee Account modal',
+      );
+      findButton('Add to Ledger', feeModal).click();
+      const feeRow = await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi')),
+        'Nikhil Joshi fee ledger row',
+      );
+
+      findButton('Record Pay', feeRow).click();
+      const payAmt = await waitForCondition(() => document.getElementById('pay-amount'), 'Record Payment modal');
+      setControlValue(payAmt, '10000');
+      setControlValue(document.getElementById('pay-ref'), 'UTR-CHROME-99');
+      await wait(40);
+      findButton('Save Receipt (Pending Verification)').click();
+      await waitForCondition(() => findButton('Receipts (1)'), 'Receipts count 1');
+      findButton('Receipts (1)').click();
+      const recDialog = await waitForCondition(() => document.querySelector('[role="dialog"][aria-label="Manual payment receipts"]'), 'Receipts dialog');
+      if (!recDialog.textContent?.includes('UTR-CHROME-99')) throw new Error('Receipt UTR missing in receipts dialog');
+      findButton('Done', recDialog).click();
+      await waitForCondition(() => !document.querySelector('[role="dialog"]'), 'Close receipts dialog');
+
+      const feeRow2 = Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi'));
+      feeRow2.querySelector('button[aria-label="Set Principal Hold for Nikhil Joshi"]').click();
+      const holdInput = await waitForCondition(() => document.getElementById('hold-reason'), 'Hold reason modal');
+      setControlValue(holdInput, 'Hardship review E2E');
+      await wait(40);
+      findButton('Enable Hold').click();
+      await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi') && tr.textContent?.includes('Principal Hold Active')),
+        'Principal Hold Active row badge',
+      );
+      const feeRowHeld = Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi'));
+      feeRowHeld.querySelector('button[aria-label="Release Principal Hold for Nikhil Joshi"]').click();
+      await waitForCondition(
+        () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi') && !tr.textContent?.includes('Principal Hold Active')),
+        'Release Principal Hold',
+      );
+
+      const feeRowQr = Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi'));
+      feeRowQr.querySelector('button[aria-label="Payment integration status for Nikhil Joshi"]').click();
+      const qrDialog = await waitForCondition(() => document.querySelector('[role="dialog"][aria-label="Payment integration status"]'), 'QR status dialog');
+      setControlValue(qrDialog.querySelector('select[aria-label="Number of installments"]'), '4');
+      await wait(60);
+      findButton('Log Initiated Intent', qrDialog).click();
+      await waitForCondition(
+        () => qrDialog.querySelector('[role="alert"]')?.textContent?.includes('Server RBAC mode'),
+        'In-modal payment intent error alert',
+      );
+      findButton('Save 4-Part Schedule', qrDialog).click();
+      await waitForCondition(() => !document.querySelector('[role="dialog"]'), 'Close QR modal after save');
+      return true;
+    `,
+  );
+
+  const taskCallbackAndCompleteOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      await clickNav('Task Queue');
+      findButton('+ Schedule Callback Task').click();
+      const cbBtn = await waitForCondition(() => findButton('Add to Queue'), 'Callback form');
+      const cbForm = cbBtn.closest('form');
+      setControlValue(cbForm.querySelector('input[placeholder="Student name"]'), 'Riya Sen');
+      setControlValue(cbForm.querySelector('input[placeholder="10-digit phone"]'), '9811100022');
+      setControlValue(cbForm.querySelector('input[placeholder="Callback objective..."]'), 'Confirm sibling fee structure');
+      await wait(40);
+      cbBtn.click();
+      await waitForCondition(() => document.body.textContent?.includes('Confirm sibling fee structure'), 'Callback added to queue');
+
+      const taskNotes = document.getElementById('task-notes');
+      if (!taskNotes) throw new Error('Expected active Pending task form (#task-notes)');
+      setControlValue(taskNotes, 'Guardian requested Friday callback in Hindi.');
+      await wait(40);
+      findButton('Complete & Log Outcome').click();
+      await wait(150);
+      const completedTab = Array.from(document.querySelectorAll('[role="tab"]')).find(
+        (b) => (b.textContent || '').trim() === 'Completed',
+      );
+      if (!completedTab) throw new Error('Completed status tab missing');
+      completedTab.click();
+      await waitForCondition(
+        () =>
+          document.body.textContent?.includes('Task completed with outcome') &&
+          document.body.textContent?.includes('Guardian requested Friday callback in Hindi.'),
+        'Completed task banner',
+      );
+      return true;
+    `,
+  );
+
+  const inlineCsvThreeBadRowsRepairedOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      await clickNav('Import & Audit');
+      findButton('Load 3-Bad-Row Sample').click();
+      await wait(60);
+      findButton('Apply Mapping & Run Audit').click();
+      await waitForCondition(
+        () => document.body.textContent?.includes('3 row(s) need inline correction before import'),
+        '3 bad rows preview',
+      );
+      setControlValue(document.querySelector('input[aria-label="Row 2 student"]'), 'Ananya Verma');
+      setControlValue(document.querySelector('input[aria-label="Row 3 phone"]'), '09876511102');
+      setControlValue(document.querySelector('input[aria-label="Row 4 guardian"]'), 'Priya Kulkarni');
+      setControlValue(document.querySelector('input[aria-label="Row 4 value"]'), '55000');
+      await wait(40);
+      findButton('Apply Inline Fixes & Re-Validate').click();
+      const confirmImportBtn = await waitForCondition(
+        () => findButton('Confirm & Import 3 Records'),
+        'Enabled Confirm & Import 3 Records button',
+      );
+      confirmImportBtn.click();
+      await waitForCondition(
+        () => document.body.textContent?.includes('Imported 3 unique leads'),
+        'CSV import confirmation banner',
+      );
+      return true;
+    `,
+  );
+
+  const parentPortalAndResolveOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      await clickNav('Parent Portal');
+      const parentSelect = document.getElementById('parent-student-select');
+      const nikhilOption = Array.from(parentSelect.options).find((o) => o.textContent?.includes('Nikhil Joshi'));
+      if (!nikhilOption) throw new Error('Nikhil Joshi missing in Parent Portal selector');
+      setControlValue(parentSelect, nikhilOption.value);
+      await waitForCondition(
+        () => document.body.textContent?.includes('Approved Installment Schedule') && document.body.textContent?.includes('Installment #4') && document.body.textContent?.includes('UTR-CHROME-99'),
+        'Parent Portal schedule & receipt',
+      );
+      setControlValue(document.getElementById('parent-req-msg'), 'Need monthly salary date alignment for next installment.');
+      await wait(40);
+      findButton('Submit Guardian Request').click();
+      await waitForCondition(
+        () => document.body.textContent?.includes('Need monthly salary date alignment'),
+        'Submitted Parent Request card',
+      );
+      await clickNav('Fee Desk');
+      await waitForCondition(
+        () => document.body.textContent?.includes('Open Guardian Portal Requests (1)'),
+        'Fee Desk open guardian request banner',
+      );
+      const resolveBtn = Array.from(document.querySelectorAll('button')).find(
+        (b) => (b.textContent || '').trim() === 'Resolve',
+      );
+      if (!resolveBtn) throw new Error('Resolve guardian request button missing');
+      resolveBtn.click();
+      await waitForCondition(
+        () => !document.body.textContent?.includes('Open Guardian Portal Requests'),
+        'Fee Desk guardian request resolved',
+      );
+      return true;
+    `,
+  );
+
+  const interactiveOutcome = {
+    overviewResetOk,
+    admissionsLifecycleAndDupCheckOk,
+    feePayHoldAndInstallmentOk,
+    taskCallbackAndCompleteOk,
+    inlineCsvThreeBadRowsRepairedOk,
+    parentPortalAndResolveOk,
+  };
+
   for (const evt of cdp.events) {
     if (evt.method === 'Runtime.exceptionThrown') {
       pageExceptions.push(evt.params?.exceptionDetails?.text || 'Uncaught exception');
     } else if (evt.method === 'Runtime.consoleAPICalled' && evt.params?.type === 'error') {
       const msg = (evt.params?.args || []).map((a) => a.value || a.description || '').join(' ');
-      // Ignore expected 401/404 status only if explicitly intentional; fail on any React/runtime console errors
       consoleErrors.push(msg);
     }
   }
+
+  assert.equal(pageExceptions.length, 0, `Uncaught page exceptions: ${pageExceptions.join('; ')}`);
+  assert.equal(consoleErrors.length, 0, `Browser console errors: ${consoleErrors.join('; ')}`);
+  assert.equal(overflows.length, 0, `Horizontal overflow detected: ${JSON.stringify(overflows)}`);
+  assert.equal(interactiveOutcome.overviewResetOk, true);
+  assert.equal(interactiveOutcome.admissionsLifecycleAndDupCheckOk, true);
+  assert.equal(interactiveOutcome.feePayHoldAndInstallmentOk, true);
+  assert.equal(interactiveOutcome.taskCallbackAndCompleteOk, true);
+  assert.equal(interactiveOutcome.inlineCsvThreeBadRowsRepairedOk, true);
+  assert.equal(interactiveOutcome.parentPortalAndResolveOk, true);
 
   console.log(
     JSON.stringify({
@@ -500,15 +819,12 @@ try {
       browser: path.basename(browserExe),
       landingChecks,
       tabsChecked: tabsToVerify.length * viewports.length,
+      interactiveOutcome,
       overflows,
       pageExceptions,
       consoleErrors,
     }),
   );
-
-  assert.equal(pageExceptions.length, 0, `Uncaught page exceptions: ${pageExceptions.join('; ')}`);
-  assert.equal(consoleErrors.length, 0, `Browser console errors: ${consoleErrors.join('; ')}`);
-  assert.equal(overflows.length, 0, `Horizontal overflow detected: ${JSON.stringify(overflows)}`);
 } finally {
   cdp?.close();
   await stopChild(browserProc);

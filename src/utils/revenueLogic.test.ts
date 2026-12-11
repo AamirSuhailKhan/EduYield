@@ -470,3 +470,15 @@ test('inspectCsvImportTable & applyCsvRowCellEdits repair 3 bad rows inline, neu
     .join('\n');
   assert.throws(() => inspectCsvImportTable(tooManyRows, [], 50000, 'leads'), /exceeds 500 row limit/);
 });
+
+test('inspectCsvImportTable catches calendar-invalid fee due_date and formula due cells before import', () => {
+  const invalidFeeCsv = [
+    'student,guardian,phone,class,total,paid,due,due_date',
+    'Aarav Rao,Sunita Rao,+91 9876543210,Class 10,50000,10000,=1+1,2026-02-30',
+  ].join('\n');
+  const checked = inspectCsvImportTable(invalidFeeCsv, [], 50000, 'fees');
+  assert.equal(checked.validRows.length, 0);
+  assert.equal(checked.invalidRows.length, 1);
+  assert.ok(checked.invalidRows[0].errors.due_date);
+  assert.ok(checked.invalidRows[0].errors.due);
+});

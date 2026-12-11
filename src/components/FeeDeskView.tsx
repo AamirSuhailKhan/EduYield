@@ -82,6 +82,7 @@ interface FeeDeskViewProps {
   onResolveParentRequest?: (requestId: string, resolutionNote: string) => Promise<boolean>;
   onSaveInstallmentPlan?: (accountId: string, count: number, startDate: string) => Promise<boolean>;
   onInitiatePaymentIntent?: (accountId: string, amount: number) => Promise<string | null>;
+  getLastError?: () => string | null;
 }
 
 const AGEING_ORDER: AgeingBucket[] = ['Current', '1-15 Days', '16-30 Days', '31-60 Days', '60+ Days'];
@@ -106,6 +107,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   onResolveParentRequest,
   onSaveInstallmentPlan,
   onInitiatePaymentIntent,
+  getLastError,
 }) => {
   const [bucketFilter, setBucketFilter] = useState<'All' | AgeingBucket>('All');
   const [initiatedIntentInfo, setInitiatedIntentInfo] = useState<string | null>(null);
@@ -152,6 +154,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   const [showReceiptsModal, setShowReceiptsModal] = useState(false);
   const [qrTarget, setQrTarget] = useState<FeeAccountRecord | null>(null);
   const [installmentCount, setInstallmentCount] = useState(3);
+  const [qrError, setQrError] = useState<string | null>(null);
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [newStudent, setNewStudent] = useState('');
@@ -230,7 +233,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
     }
     const ok = await onRecordPayment(paymentTarget.id, amt, payMode, payRef.trim());
     if (ok) setPaymentTarget(null);
-    else setPayError('Payment could not be saved. Verify reference is unique and try again.');
+    else setPayError(getLastError?.() || 'Payment could not be saved. Verify reference is unique and try again.');
   }
 
   function openPromiseModal(acc: FeeAccountRecord) {
@@ -251,7 +254,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
     }
     const ok = await onLogPromise(promiseTarget.id, amt, ptpDate);
     if (ok) setPromiseTarget(null);
-    else setPtpError('Could not save promise-to-pay.');
+    else setPtpError(getLastError?.() || 'Could not save promise-to-pay.');
   }
 
   function openConcessionModal(acc: FeeAccountRecord) {
@@ -282,7 +285,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       concApprover.trim(),
     );
     if (ok) setConcessionTarget(null);
-    else setConcError('Could not save concession.');
+    else setConcError(getLastError?.() || 'Could not save concession.');
   }
 
   function openReconcileModal(acc: FeeAccountRecord) {
@@ -301,7 +304,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
     }
     const ok = await onUpdateReconciliation(reconcileTarget.id, reconStatus, reconNote.trim());
     if (ok) setReconcileTarget(null);
-    else setReconError('Could not update reconciliation status.');
+    else setReconError(getLastError?.() || 'Could not update reconciliation status.');
   }
 
   function openRefundModal(acc: FeeAccountRecord) {
@@ -333,7 +336,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       refundApprover.trim() || 'Finance Manager',
     );
     if (ok) setRefundTarget(null);
-    else setRefundError('Refund could not be recorded (verify role permissions).');
+    else setRefundError(getLastError?.() || 'Refund could not be recorded (verify role permissions).');
   }
 
   async function submitHoldEnable(e: React.FormEvent) {
@@ -350,7 +353,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       setHoldReasonInput('');
       setHoldError(null);
     } else {
-      setHoldError('Could not enable hold.');
+      setHoldError(getLastError?.() || 'Could not enable hold.');
     }
   }
 
@@ -402,7 +405,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       setAddError(null);
       setShowAddModal(false);
     } else {
-      setAddError('Could not create fee account. Check details and try again.');
+      setAddError(getLastError?.() || 'Could not create fee account. Check details and try again.');
     }
   }
 
@@ -451,6 +454,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
             type="button"
             onClick={() => {
               setAddError(null);
+              setNewBranchId(branches[0]?.id ?? '');
               setShowAddModal(true);
             }}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors whitespace-nowrap shrink-0"
@@ -576,14 +580,14 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       </div>
 
       {/* Open Guardian Support & Dispute Requests */}
-      {parentRequests.filter((r) => r.status === 'open').length > 0 && (
+      {parentRequests.filter((r) => r.instituteId === instituteId && r.status === 'open').length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2.5">
           <div className="text-xs font-semibold text-amber-950">
-            Open Guardian Portal Requests ({parentRequests.filter((r) => r.status === 'open').length})
+            Open Guardian Portal Requests ({parentRequests.filter((r) => r.instituteId === instituteId && r.status === 'open').length})
           </div>
           <div className="space-y-2">
             {parentRequests
-              .filter((r) => r.status === 'open')
+              .filter((r) => r.instituteId === instituteId && r.status === 'open')
               .map((req) => {
                 const studentAcc = accounts.find((a) => a.id === req.studentAccountId);
                 return (
@@ -780,7 +784,11 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                                 type="button"
                                 aria-label={`Payment integration status for ${acc.studentName}`}
                                 title="Gateway / QR Status"
-                                onClick={() => setQrTarget(acc)}
+                                onClick={() => {
+                                  setQrError(null);
+                                  setInitiatedIntentInfo(null);
+                                  setQrTarget(acc);
+                                }}
                                 className="p-1.5 text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
                               >
                                 <QrCode className="w-3.5 h-3.5" />
@@ -1451,6 +1459,11 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
             <p className="text-xs text-slate-600">
               Payment gateway is not connected. No payment link or QR is generated. Use only the institute’s independently verified payment channel.
             </p>
+            {qrError && (
+              <div role="alert" className="text-xs bg-red-50 border border-red-200 text-red-700 rounded-lg p-2.5">
+                {qrError}
+              </div>
+            )}
             {initiatedIntentInfo && (
               <div className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg p-2.5">
                 {initiatedIntentInfo}
@@ -1460,15 +1473,18 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
               {onInitiatePaymentIntent && computeFeeDue(qrTarget) > 0 && (
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    setQrError(null);
                     void onInitiatePaymentIntent(qrTarget.id, computeFeeDue(qrTarget)).then((id) => {
                       if (id) {
                         setInitiatedIntentInfo(
                           `Tracked unverified intent ${id} created (status: initiated — awaits verified webhook).`,
                         );
+                      } else {
+                        setQrError(getLastError?.() || 'Unable to log payment intent.');
                       }
-                    })
-                  }
+                    });
+                  }}
                   className="px-3.5 py-2 text-xs font-medium border border-slate-200 text-slate-800 rounded-lg hover:bg-slate-50"
                 >
                   Log Initiated Intent
@@ -1477,11 +1493,13 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
               {onSaveInstallmentPlan && (
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    setQrError(null);
                     void onSaveInstallmentPlan(qrTarget.id, installmentCount, qrTarget.dueDate).then((ok) => {
                       if (ok) setQrTarget(null);
-                    })
-                  }
+                      else setQrError(getLastError?.() || 'Could not save installment schedule.');
+                    });
+                  }}
                   className="px-4 py-2 text-sm font-medium border border-slate-200 text-slate-800 rounded-lg hover:bg-slate-50"
                 >
                   Save {installmentCount}-Part Schedule

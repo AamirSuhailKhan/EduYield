@@ -258,9 +258,19 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
   }
 
   async function copyText(id: string, text: string) {
-    try {await navigator.clipboard.writeText(text);} catch {setReplyError('Clipboard unavailable. Select and copy manually.');return;}
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const msg = 'Clipboard unavailable in this browser context. Select and copy the text manually.';
+      if (id.startsWith('rewrite-')) {
+        setToneError(msg);
+      } else {
+        setReplyError(msg);
+      }
+      return;
+    }
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1600);
+    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
   }
 
   const visibleTemplates = OFFICIAL_TEMPLATES.filter(
