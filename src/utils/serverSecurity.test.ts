@@ -80,6 +80,7 @@ test('validateServerEnvConfig rejects missing/placeholder secrets when sensitive
     paymentWebhooksEnabled: false,
     superAdminConfigured: false,
     legacyFirestoreFallback: false,
+    trustProxy: false,
   });
 
   assert.throws(() => validateServerEnvConfig({ PORT: '99999' }), /Invalid PORT/);
@@ -107,6 +108,7 @@ test('validateServerEnvConfig rejects missing/placeholder secrets when sensitive
     paymentWebhooksEnabled: true,
     superAdminConfigured: true,
     legacyFirestoreFallback: false,
+    trustProxy: false,
   });
 
   assert.throws(

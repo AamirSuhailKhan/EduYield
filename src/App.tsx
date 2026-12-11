@@ -52,7 +52,7 @@ import {
   type UserRole,
 } from './utils/revenueLogic';
 import { useDialogFocus } from './lib/useDialogFocus';
-import { tenantApi, type ServerBranchEntry, type ServerWorkspaceResponse } from './lib/tenantApiClient';
+import { isDuplicateLeadError, tenantApi, type ServerBranchEntry, type ServerWorkspaceResponse } from './lib/tenantApiClient';
 import { hasRolePermission, type PlatformOrTenantRole, type TenantMembership } from './utils/rbac';
 import type { InstituteLifecycleStatus, ParentSupportRequest } from './utils/tenantEngine';
 import { Brand } from './components/Brand';
@@ -745,12 +745,28 @@ function EduYieldWorkspace() {
         }
       }
       if (user && serverRbacMode && activeInstitute) {
+        const skipped: string[] = [];
+        let added = 0;
         try {
           for (const item of imported) {
-            await tenantApi.createLead(activeInstitute.id, item);
+            try {
+              await tenantApi.createLead(activeInstitute.id, item);
+              added += 1;
+            } catch (err) {
+              if (!isDuplicateLeadError(err)) throw err;
+              skipped.push(item.guardianName);
+            }
           }
         } finally {
           await refreshServerWorkspace(activeInstitute.id);
+        }
+        if (skipped.length > 0) {
+          if (added === 0 && imported.length === 1) {
+            throw new Error('A lead with this guardian phone already exists. Open the existing lead instead.');
+          }
+          throw new Error(
+            `${added} added. ${skipped.length} skipped: guardian phone already on record (${skipped.join(', ')}).`,
+          );
         }
         return;
       }

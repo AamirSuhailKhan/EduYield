@@ -11,6 +11,9 @@ FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
+# Production refuses to boot on single-node JSON file persistence without DATABASE_URL
+# unless ALLOW_FILE_PERSISTENCE=true is passed explicitly at deploy time (never baked in).
+# Set TRUST_PROXY to your reverse proxy hop count (e.g. 1) behind a load balancer ("true" is rejected).
 
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules

@@ -1,7 +1,10 @@
 import express from 'express';
+import { buildProductionCsp } from './csp.ts';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import {
   parseRazorpayWebhookPayload,
+  parseTrustProxy,
+  type TrustProxySetting,
   redactLogText,
   screenTextForPii,
   verifyHmacSha256Signature,
@@ -13,10 +16,13 @@ import {
   type Permission,
   type PlatformOrTenantRole,
 } from '../utils/rbac.ts';
-import { TenantDataStore, type InstituteLifecycleStatus } from '../utils/tenantEngine.ts';
+import {
+  DuplicateLeadError,
+  TenantDataStore,
+  type InstituteLifecycleStatus,
+} from '../utils/tenantEngine.ts';
 import {
   InMemoryRateLimitStore,
-  parseTrustProxySetting,
   type RateLimitStore,
 } from '../utils/rateLimiter.ts';
 import type {
@@ -46,7 +52,7 @@ export interface AppOptions {
   isProduction?: boolean;
   firebaseAuthDomain?: string;
   rateLimitStore?: RateLimitStore;
-  trustProxy?: boolean | number | string;
+  trustProxy?: TrustProxySetting;
   appCheckEnabled?: boolean;
 }
 
@@ -79,15 +85,6 @@ function paginateQuery<T>(
 function resolveAllowedBranches(queryBranchId: string | undefined, memberBranchIds: string[]): string[] | undefined {
   if (queryBranchId) return [queryBranchId];
   return memberBranchIds.length > 0 ? memberBranchIds : undefined;
-}
-
-function sanitizeHostname(raw: string | undefined): string | null {
-  const cleaned = (raw || '')
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .replace(/\/.*$/, '');
-  if (!cleaned || cleaned.length > 253) return null;
-  return /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(cleaned) ? cleaned : null;
 }
 
 export function cleanString(value: unknown, maxLen: number): string {
@@ -169,7 +166,7 @@ export function createApp(options: AppOptions = {}) {
   const isProd = options.isProduction ?? process.env.NODE_ENV === 'production';
 
   const app = express();
-  const trustProxy = options.trustProxy ?? parseTrustProxySetting(process.env.TRUST_PROXY);
+  const trustProxy = options.trustProxy ?? parseTrustProxy(process.env.TRUST_PROXY);
   if (trustProxy !== false) {
     app.set('trust proxy', trustProxy);
   }
@@ -208,8 +205,10 @@ export function createApp(options: AppOptions = {}) {
   );
 
   app.disable('x-powered-by');
-  const safeAuthDomain = sanitizeHostname(options.firebaseAuthDomain ?? process.env.VITE_FIREBASE_AUTH_DOMAIN);
-  const appCheckActive = options.appCheckEnabled ?? Boolean(process.env.VITE_FIREBASE_APP_CHECK_SITE_KEY?.trim());
+  const productionCsp = buildProductionCsp({
+    firebaseAuthDomain: options.firebaseAuthDomain ?? process.env.VITE_FIREBASE_AUTH_DOMAIN,
+    appCheckEnabled: options.appCheckEnabled ?? Boolean(process.env.VITE_FIREBASE_APP_CHECK_SITE_KEY?.trim()),
+  });
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -217,14 +216,7 @@ export function createApp(options: AppOptions = {}) {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     if (isProd) {
-      const recaptchaOrigins = appCheckActive ? ' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/' : '';
-      const frameSrc = ['https://accounts.google.com', ...(safeAuthDomain ? [`https://${safeAuthDomain}`] : [])]
-        .join(' ') + recaptchaOrigins;
-      const connectAuthOrigin = safeAuthDomain ? ` https://${safeAuthDomain}` : '';
-      res.setHeader(
-        'Content-Security-Policy',
-        `default-src 'self'; script-src 'self' https://apis.google.com${recaptchaOrigins}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com${connectAuthOrigin} wss://*.firebaseio.com; frame-src ${frameSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
-      );
+      res.setHeader('Content-Security-Policy', productionCsp);
     }
     next();
   });
@@ -842,13 +834,12 @@ export function createApp(options: AppOptions = {}) {
       );
       res.status(201).json({ lead });
     } catch (err) {
-      const errObj = typeof err === 'object' && err ? (err as Record<string, unknown>) : {};
-      if (errObj.statusCode === 409 && errObj.code === 'DUPLICATE_LEAD') {
+      if (err instanceof DuplicateLeadError) {
         res.status(409).json({
-          error: err instanceof Error ? err.message : 'Duplicate lead found.',
-          code: 'DUPLICATE_LEAD',
-          existingLeadId: errObj.existingLeadId,
-          existingLeadName: errObj.existingLeadName,
+          error: err.message,
+          code: err.code,
+          existingLeadId: err.existingLeadId,
+          existingLeadName: err.existingLeadName,
         });
         return;
       }

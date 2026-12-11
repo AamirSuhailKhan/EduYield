@@ -280,6 +280,24 @@ export interface TenantOnboardingChecklist {
   updatedBy: string;
 }
 
+/**
+ * Thrown when adding a lead whose normalized guardian mobile already exists in the institute.
+ * Mapped to HTTP 409 Conflict unless allowDuplicate + audited reason are provided.
+ */
+export class DuplicateLeadError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'DUPLICATE_LEAD' as const;
+  readonly existingLeadId: string;
+  readonly existingLeadName: string;
+
+  constructor(canonicalPhone: string, existingLeadId: string, existingLeadName: string) {
+    super(`Lead with mobile +91 ${canonicalPhone} already exists in this institute (${existingLeadName}).`);
+    this.name = 'DuplicateLeadError';
+    this.existingLeadId = existingLeadId;
+    this.existingLeadName = existingLeadName;
+  }
+}
+
 export class TenantDataStore {
   private institutes = new Map<string, Institute>();
   private memberships = new Map<string, TenantMembership>(); // key: `${instituteId}:${userId}`
@@ -830,17 +848,7 @@ export class TenantDataStore {
     const existing = instituteLeads.find((l) => normalizeIndianMobile(l.phone) === canonicalPhone);
     if (existing) {
       if (!options?.allowDuplicate) {
-        throw Object.assign(
-          new Error(
-            `Lead with mobile +91 ${canonicalPhone} already exists in this institute (${existing.studentName}).`,
-          ),
-          {
-            statusCode: 409,
-            code: 'DUPLICATE_LEAD',
-            existingLeadId: existing.id,
-            existingLeadName: existing.studentName,
-          },
-        );
+        throw new DuplicateLeadError(canonicalPhone, existing.id, existing.studentName);
       }
       const overrideReason = (options.duplicateReason || '').trim().slice(0, 240);
       if (overrideReason.length < 3) {

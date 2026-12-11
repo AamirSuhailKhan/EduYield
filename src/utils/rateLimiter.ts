@@ -1,4 +1,5 @@
 import type { SqlQueryExecutor } from './tenantPersistence.ts';
+import { parseTrustProxy, type TrustProxySetting } from './serverSecurity.ts';
 
 export interface RateLimitHitResult {
   allowed: boolean;
@@ -12,18 +13,10 @@ export interface RateLimitStore {
 }
 
 /**
- * Parses Express `trust proxy` configuration from environment string so load-balanced
- * deployments resolve the originating client IP accurately from forwarded headers.
+ * Re-exported hardened Express `trust proxy` parser (rejects wildcard "true").
  */
-export function parseTrustProxySetting(raw: string | undefined): boolean | number | string {
-  const value = (raw ?? '').trim();
-  if (!value || value === 'false' || value === '0') return false;
-  if (value === 'true') return true;
-  if (/^\d+$/.test(value)) {
-    const hops = Number.parseInt(value, 10);
-    return hops > 0 ? hops : false;
-  }
-  return value;
+export function parseTrustProxySetting(raw: string | undefined): TrustProxySetting {
+  return parseTrustProxy(raw);
 }
 
 /**

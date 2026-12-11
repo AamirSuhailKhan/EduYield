@@ -76,6 +76,13 @@ async function authedJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+/** True when the API rejected lead creation with HTTP 409 DUPLICATE_LEAD. */
+export function isDuplicateLeadError(
+  err: unknown,
+): err is ApiRequestError & { code: 'DUPLICATE_LEAD'; existingLeadId?: string } {
+  return err instanceof ApiRequestError && err.code === 'DUPLICATE_LEAD';
+}
+
 export interface ServerTenantEntry {
   institute: { id: string; name: string; city: string; segment: string };
   membership: TenantMembership;

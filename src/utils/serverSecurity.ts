@@ -127,12 +127,35 @@ export function parseRazorpayWebhookPayload(
   };
 }
 
+/** Express `trust proxy` value. `true` is rejected because it trusts any client-supplied X-Forwarded-For. */
+export type TrustProxySetting = false | number | 'loopback';
+
+/**
+ * Parses TRUST_PROXY. Behind a load balancer, req.ip is the balancer's address unless proxy
+ * hops are declared, which would collapse users into one rate-limit bucket.
+ * Accepts: unset/"false"/"0" (no proxy), "loopback", or integer hop counts 1..10.
+ * Rejects "true", negative counts, wildcards, and arbitrary values.
+ */
+export function parseTrustProxy(raw: string | undefined): TrustProxySetting {
+  const value = (raw || '').trim().toLowerCase();
+  if (value === '' || value === 'false' || value === '0') return false;
+  if (value === 'loopback') return 'loopback';
+  if (/^\d+$/.test(value)) {
+    const hops = Number(value);
+    if (hops >= 1 && hops <= 10) return hops;
+  }
+  throw new Error(
+    'Invalid TRUST_PROXY: use "false", "loopback", or a hop count (1-10). "true" is not allowed because clients can spoof X-Forwarded-For.',
+  );
+}
+
 export interface RuntimeEnvSummary {
   port: number;
   aiEnabled: boolean;
   paymentWebhooksEnabled: boolean;
   superAdminConfigured: boolean;
   legacyFirestoreFallback: boolean;
+  trustProxy: TrustProxySetting;
 }
 
 function isPlaceholderSecret(val: string | undefined): boolean {
@@ -178,6 +201,8 @@ export function validateServerEnvConfig(env: Record<string, string | undefined>)
   const legacyFirestoreFallback =
     env.LEGACY_FIRESTORE_FALLBACK === 'true' || env.VITE_LEGACY_FIRESTORE_FALLBACK === 'true';
 
+  const trustProxy = parseTrustProxy(env.TRUST_PROXY);
+
   if (env.NODE_ENV === 'production') {
     resolveProductionPersistenceConfig(env);
   }
@@ -188,6 +213,7 @@ export function validateServerEnvConfig(env: Record<string, string | undefined>)
     paymentWebhooksEnabled,
     superAdminConfigured,
     legacyFirestoreFallback,
+    trustProxy,
   };
 }
 

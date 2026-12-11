@@ -2285,7 +2285,7 @@ test('HTTP cross-instance PostgresRateLimitStore enforces shared limits, trust p
   assert.equal(parseTrustProxySetting(undefined), false);
   assert.equal(parseTrustProxySetting('0'), false);
   assert.equal(parseTrustProxySetting('1'), 1);
-  assert.equal(parseTrustProxySetting('true'), true);
+  assert.throws(() => parseTrustProxySetting('true'), /Invalid TRUST_PROXY/);
   assert.equal(parseTrustProxySetting('loopback'), 'loopback');
 
   let currentNowMs = 1_700_000_000_000;
