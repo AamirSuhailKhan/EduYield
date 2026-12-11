@@ -19,14 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { auth, cloudConfigured, legacyFirestoreFallbackEnabled, logOut, signInWithGoogle } from './lib/firebase';
-import {
-  commitChanges,
-  fetchWorkspaceData,
-  recordManualPayment,
-  syncUserProfile,
-  type Change,
-  type PaymentReceipt,
-} from './lib/firestoreStore';
+import type { Change, PaymentReceipt, WorkspaceSnapshot } from './lib/firestoreStore';
 import {
   computeConcessionPatch,
   computePaymentPatch,
@@ -209,7 +202,7 @@ function EduYieldWorkspace() {
     setAccountStatus('active');
   }
 
-  function applySnapshot(snap: Awaited<ReturnType<typeof fetchWorkspaceData>>) {
+  function applySnapshot(snap: WorkspaceSnapshot) {
     setInstitutes(snap.institutes);
     setSelectedInstituteId((old) =>
       snap.institutes.some((i) => i.id === old) ? old : snap.institutes[0]?.id || '',
@@ -363,7 +356,7 @@ function EduYieldWorkspace() {
         }
 
         if (!hasServerTenants) {
-          if (!legacyFirestoreFallbackEnabled) {
+          if (!(__LEGACY_FIRESTORE_FALLBACK__ && legacyFirestoreFallbackEnabled)) {
             if (apiReachable) {
               if (version === generation.current) {
                 setServerRbacMode(true);
@@ -376,6 +369,7 @@ function EduYieldWorkspace() {
             }
           } else {
             try {
+              const { fetchWorkspaceData, syncUserProfile } = await import('./lib/firestoreStore');
               await syncUserProfile({
                 uid: nextUser.uid,
                 email: nextUser.email || '',
@@ -595,9 +589,10 @@ function EduYieldWorkspace() {
 
   async function save(changes: Change[], local: () => void) {
     if (user) {
-      if (!legacyFirestoreFallbackEnabled) {
+      if (!(__LEGACY_FIRESTORE_FALLBACK__ && legacyFirestoreFallbackEnabled)) {
         throw new Error('Legacy client Firestore fallback is disabled. Use an authenticated server RBAC tenant.');
       }
+      const { commitChanges, fetchWorkspaceData } = await import('./lib/firestoreStore');
       const uid = user.uid;
       await commitChanges(uid, changes);
       try {
@@ -827,9 +822,10 @@ function EduYieldWorkspace() {
         summary: `₹${amount} via ${mode} (Ref: ${normalizedRef}). Bank verification pending.`,
       });
       if (user) {
-        if (!legacyFirestoreFallbackEnabled) {
+        if (!(__LEGACY_FIRESTORE_FALLBACK__ && legacyFirestoreFallbackEnabled)) {
           throw new Error('Legacy client Firestore fallback is disabled. Use an authenticated server RBAC tenant.');
         }
+        const { fetchWorkspaceData, recordManualPayment } = await import('./lib/firestoreStore');
         const uid = user.uid;
         await recordManualPayment(uid, target, amount, mode, normalizedRef, entry);
         try {

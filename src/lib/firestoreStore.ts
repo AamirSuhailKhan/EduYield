@@ -1,15 +1,18 @@
 import {
   collection,
   doc,
-  getDocsFromServer,
+  getDocs,
+  getFirestore,
   runTransaction,
   query,
   serverTimestamp,
   where,
   writeBatch,
   type Timestamp,
-} from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+} from 'firebase/firestore/lite';
+import { auth, firebaseApp, handleFirestoreError, OperationType } from './firebase';
+
+const db = getFirestore(firebaseApp, import.meta.env.VITE_FIRESTORE_DATABASE_ID || '(default)');
 import { computePaymentPatch } from '../utils/pilotSafety';
 import type {
   Institute,
@@ -64,19 +67,19 @@ export interface WorkspaceSnapshot {
 
 export async function fetchWorkspaceData(uid: string): Promise<WorkspaceSnapshot> {
   const [instSnap, leadSnap, feeSnap, taskSnap, intSnap] = await Promise.all([
-    getDocsFromServer(query(collection(db, 'institutes'), where('ownerId', '==', uid))).catch((e) =>
+    getDocs(query(collection(db, 'institutes'), where('ownerId', '==', uid))).catch((e) =>
       handleFirestoreError(e, OperationType.LIST, 'institutes'),
     ),
-    getDocsFromServer(query(collection(db, 'leads'), where('ownerId', '==', uid))).catch((e) =>
+    getDocs(query(collection(db, 'leads'), where('ownerId', '==', uid))).catch((e) =>
       handleFirestoreError(e, OperationType.LIST, 'leads'),
     ),
-    getDocsFromServer(query(collection(db, 'feeAccounts'), where('ownerId', '==', uid))).catch((e) =>
+    getDocs(query(collection(db, 'feeAccounts'), where('ownerId', '==', uid))).catch((e) =>
       handleFirestoreError(e, OperationType.LIST, 'feeAccounts'),
     ),
-    getDocsFromServer(query(collection(db, 'tasks'), where('ownerId', '==', uid))).catch((e) =>
+    getDocs(query(collection(db, 'tasks'), where('ownerId', '==', uid))).catch((e) =>
       handleFirestoreError(e, OperationType.LIST, 'tasks'),
     ),
-    getDocsFromServer(query(collection(db, 'interactions'), where('ownerId', '==', uid))).catch((e) =>
+    getDocs(query(collection(db, 'interactions'), where('ownerId', '==', uid))).catch((e) =>
       handleFirestoreError(e, OperationType.LIST, 'interactions'),
     ),
   ]);
@@ -195,7 +198,7 @@ export async function fetchWorkspaceData(uid: string): Promise<WorkspaceSnapshot
 
   const paymentSnaps = await Promise.all(
     institutes.map((inst) =>
-      getDocsFromServer(collection(db, 'institutes', inst.id, 'payments')).catch((e) =>
+      getDocs(collection(db, 'institutes', inst.id, 'payments')).catch((e) =>
         handleFirestoreError(e, OperationType.LIST, `institutes/${inst.id}/payments`),
       ),
     ),
