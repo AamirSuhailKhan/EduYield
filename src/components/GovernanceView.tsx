@@ -1,3 +1,4 @@
+import { FocusSections } from './FocusSections';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShieldCheck,
@@ -509,19 +510,22 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     };
   }, [leads, feeAccounts]);
 
+  const [focusSection, setFocusSection] = useState('health');
+
   return (
-    <div className="ey-view space-y-6">
+    <div className="ey-view studio-governance space-y-6">
       <div className="ey-page-heading">
         <p className="text-xs text-slate-500">
-          Governance, Access Matrix, Workflow Guardrails & Impact Attribution · {institute.name}
+          Manage workspace access, system readiness and communication safeguards · {institute.name}
         </p>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
-          Governance, RBAC & Attribution
+          Settings & security
         </h1>
       </div>
 
+      <FocusSections items={[{ id: 'health', label: 'System status' }, { id: 'access', label: 'Institute & access' }, { id: 'permissions', label: 'Permissions' }, { id: 'security', label: 'Account security' }, { id: 'outreach', label: 'Outreach safety' }]} value={focusSection} onChange={setFocusSection} />
       {/* Backend Capability & Attribution Summary Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div hidden={focusSection !== 'all' && focusSection !== 'health'} id="ey-panel-health" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -614,7 +618,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
       </div>
 
       {/* Live Multi-Tenant RBAC, Staff Invites, Branches, Consent & DSAR Console (Authenticated Mode) */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+      <section hidden={focusSection !== 'all' && focusSection !== 'access'} id="ey-panel-access" className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-[#0F4C3A]" />
@@ -1718,12 +1722,12 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
       </section>
 
       {/* Role-Based Access Control Matrix Explorer */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'permissions'} id="ey-panel-permissions" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-[#0F4C3A]" />
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Server RBAC Permission Matrix (`src/utils/rbac.ts`)</h2>
+              <h2 className="text-base font-semibold text-slate-900">Role permissions</h2>
               <p className="text-xs text-slate-500">
                 Inspect server-enforced permissions per role across tenants, branches, ledgers, holds, and DSAR exports.
               </p>
@@ -1749,14 +1753,14 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
               key={perm}
               className="px-2.5 py-1 text-xs font-mono-num bg-[#eef5ee] text-[#1f5944] border border-[#d6e7d8] rounded-md"
             >
-              {perm}
+              {String(perm).replace(/[.:_]/g, ' ').replace(/^./, c => c.toUpperCase())}
             </span>
           ))}
         </div>
       </section>
 
       {/* Account Security & In-App MFA Enrollment (B7) */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'security'} id="ey-panel-security" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#0F4C3A]" />
@@ -2019,7 +2023,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
       </section>
 
       {/* Workflow Automation Dry-Run Policy Gate */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'outreach'} id="ey-panel-outreach" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Play className="w-4 h-4 text-[#0F4C3A]" />

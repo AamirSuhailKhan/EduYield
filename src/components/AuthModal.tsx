@@ -1,3 +1,4 @@
+import { Brand } from './Brand';
 import React, { useEffect, useState } from 'react';
 import type { ConfirmationResult, MultiFactorResolver } from 'firebase/auth';
 import { KeyRound, Mail, Phone, ShieldCheck, X } from 'lucide-react';
@@ -175,16 +176,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
-      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      className="ey-auth-overlay fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
     >
-      <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl text-slate-900">
+      <div className="ey-auth-card bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl text-slate-900">
         <div className="flex items-start justify-between gap-2">
           <div>
+            <div className="ey-auth-brand"><Brand /></div>
             <h2 id="auth-modal-title" className="text-lg font-bold text-slate-900">
-              Sign In to EduYield Workspace
+              Welcome to EduYield
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Staff Email/Password, Google Workspace, and gated Guardian Phone OTP.
+              Choose your sign-in method. Staff and approved guardians have separate access.
             </p>
           </div>
           <button
@@ -199,7 +201,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
 
         {!cloudConfigured && (
           <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-            Firebase authentication keys are not configured in this environment. Explore Demo Mode instead.
+            Live sign-in is not configured in this environment. You can still explore the workspace with sample records.
           </div>
         )}
 

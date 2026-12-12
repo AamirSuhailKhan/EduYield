@@ -320,7 +320,7 @@ try {
     sessionId,
     `
       for (let i = 0; i < 60; i++) {
-        if (document.body && document.body.innerText.includes('More admissions.')) return true;
+        if (document.body && document.body.innerText.includes('More time for education.')) return true;
         await new Promise((r) => setTimeout(r, 100));
       }
       return false;
@@ -431,12 +431,12 @@ try {
     sessionId,
     `
       for (let i = 0; i < 40; i++) {
-        if (document.body.innerText.includes('Page Not Found')) {
-          const robots = document.querySelector('meta[name="robots"]')?.getAttribute('content') || '';
+        const robots = document.querySelector('meta[name="robots"]')?.getAttribute('content') || '';
+        if (document.body.innerText.includes('Page Not Found') && robots) {
           const backBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Back to EduYield Home'));
           backBtn?.click();
           for (let j = 0; j < 40; j++) {
-            if (document.body.innerText.includes('More admissions.')) return { ok: true, robots };
+            if (document.body.innerText.includes('More time for education.')) return { ok: true, robots };
             await new Promise((r) => setTimeout(r, 80));
           }
         }
@@ -486,7 +486,7 @@ try {
       if (!exploreBtn) throw new Error('Explore the workspace button missing');
       exploreBtn.click();
       for (let i = 0; i < 60; i++) {
-        if (document.body.innerText.includes('Monthly Impact')) {
+        if (document.body.innerText.includes('Collection overview')) {
           return document.querySelector('meta[name="robots"]')?.getAttribute('content') === 'noindex, nofollow';
         }
         await new Promise((r) => setTimeout(r, 100));
@@ -505,14 +505,14 @@ try {
   ];
 
   const tabsToVerify = [
-    { label: 'Overview', marker: 'Monthly Impact' },
-    { label: 'Admissions Desk', marker: 'Admissions Recovery Desk' },
-    { label: 'Fee Desk', marker: 'Fee Collection Desk' },
-    { label: 'Task Queue', marker: 'Operator Task Queue' },
-    { label: 'Playbooks & AI', marker: 'Playbooks, Templates & AI Copilot' },
-    { label: 'Import & Audit', marker: 'Data Import & Onboarding Readiness' },
-    { label: 'Parent Portal', marker: 'Parent & Guardian Fee Portal' },
-    { label: 'Governance & RBAC', marker: 'Server Runtime' },
+    { label: 'Home', marker: 'Collection overview' },
+    { label: 'Admissions', marker: 'Track enquiries, contact families' },
+    { label: 'Fees', marker: 'Review outstanding fees' },
+    { label: 'My tasks', marker: 'See what needs attention next' },
+    { label: 'Automation', marker: 'Automation & messages' },
+    { label: 'Import data', marker: 'Column Mapper' },
+    { label: 'Family portal', marker: 'View your fee statement' },
+    { label: 'Settings', marker: 'Server Runtime' },
   ];
 
   const overflows = [];
@@ -529,7 +529,7 @@ try {
         sessionId,
         `
           for (let i = 0; i < 40; i++) {
-            if (document.body.innerText.includes('More admissions.')) break;
+            if (document.body.innerText.includes('More time for education.')) break;
             await new Promise((r) => setTimeout(r, 100));
           }
           const btn = Array.from(document.querySelectorAll('button')).find((b) =>
@@ -537,7 +537,7 @@ try {
           );
           btn?.click();
           for (let i = 0; i < 40; i++) {
-            if (document.body.innerText.includes('Monthly Impact')) break;
+            if (document.body.innerText.includes('Collection overview')) break;
             await new Promise((r) => setTimeout(r, 100));
           }
         `,
@@ -556,7 +556,7 @@ try {
           const navBtns = Array.from(
             document.querySelectorAll('nav[aria-label="Main navigation"] button, [aria-label="Workspace navigation"] button'),
           );
-          const target = navBtns.find((b) => b.textContent?.includes(${JSON.stringify(tab.label)}));
+          const target = navBtns.find((b) => b.getClientRects().length > 0 && b.textContent?.includes(${JSON.stringify(tab.label)}));
           if (!target) throw new Error('Nav button not found for ' + ${JSON.stringify(tab.label)});
           target.click();
           let ok = false;
@@ -580,7 +580,7 @@ try {
       if (check.overflow > 2) {
         overflows.push({ tab: tab.label, width: vp.width, scrollWidth: check.scrollWidth, innerWidth: check.innerWidth });
       }
-      if (vp.width === 1440 && tab.label === 'Task Queue') {
+      if (vp.width === 1440 && tab.label === 'My tasks') {
         const handoverOk = await cdp.evaluate(
           sessionId,
           `
@@ -610,6 +610,35 @@ try {
     sessionId,
   );
   await new Promise((r) => setTimeout(r, 150));
+
+  // Focus-mode and quick-navigation regression coverage for the redesigned shell.
+  const redesignedNavigationOk = await cdp.evaluate(sessionId, `
+    const trigger = document.querySelector('button[aria-label="Find a workspace page"]');
+    if (!trigger) return false;
+    trigger.click();
+    await new Promise(r => setTimeout(r, 100));
+    const dialog = document.querySelector('[role="dialog"][aria-label="Find a workspace page"]');
+    if (!dialog) return false;
+    const input = dialog.querySelector('input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, 'templates');
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+    await new Promise(r => setTimeout(r, 100));
+    const results = Array.from(dialog.querySelectorAll('.ey-command-results button'));
+    if (results.length !== 1 || !results[0].textContent.includes('Automation')) return false;
+    results[0].click();
+    for (let i=0;i<40 && !document.querySelector('#ey-panel-assist');i++) await new Promise(r => setTimeout(r,100));
+    const assist = document.querySelector('#ey-panel-assist');
+    const templates = document.querySelector('#ey-panel-templates');
+    if (!assist || !templates || !assist.hidden || templates.hidden) return false;
+    document.querySelector('button[aria-controls="ey-panel-assist"]').click();
+    await new Promise(r => setTimeout(r,100));
+    if (assist.hidden || !templates.hidden) return false;
+    Array.from(document.querySelectorAll('.ey-focus-sections button')).find(b => b.textContent === 'All sections').click();
+    await new Promise(r => setTimeout(r,100));
+    return !assist.hidden && !templates.hidden;
+  `);
+  assert.equal(redesignedNavigationOk, true, 'Quick page search and focus sections must work');
 
   const runtimePrelude = `
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -655,7 +684,8 @@ try {
   const overviewResetOk = await cdp.evaluate(
     sessionId,
     `${runtimePrelude}
-      await clickNav('Overview');
+      await clickNav('Home');
+      document.querySelector('.studio-filters summary').click();
       const winSelect = document.querySelector('select[aria-label="Filter by lead date window"]');
       setControlValue(winSelect, '7d');
       await wait(100);
@@ -670,7 +700,7 @@ try {
   const admissionsLifecycleAndDupCheckOk = await cdp.evaluate(
     sessionId,
     `${runtimePrelude}
-      await clickNav('Admissions Desk');
+      await clickNav('Admissions');
       findButton('Add Lead').click();
       await waitForCondition(() => document.getElementById('lead-student'), 'Add Lead dialog');
       setControlValue(document.getElementById('lead-student'), 'Nikhil Joshi');
@@ -800,7 +830,7 @@ try {
       await waitForCondition(() => !document.querySelector('[role="dialog"]'), 'Close QR modal after save');
 
       // BUG-AUD-01 regression check: clicking Create Fee Ledger again on an already-converted lead opens existing ledger cleanly
-      await clickNav('Admissions Desk');
+      await clickNav('Admissions');
       const nikhilRowDup = await waitForCondition(
         () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi')),
         'Nikhil Joshi in Admissions Desk',
@@ -821,7 +851,7 @@ try {
   const taskCallbackAndCompleteOk = await cdp.evaluate(
     sessionId,
     `${runtimePrelude}
-      await clickNav('Task Queue');
+      await clickNav('My tasks');
       findButton('+ Schedule Callback Task').click();
       const cbBtn = await waitForCondition(() => findButton('Add to Queue'), 'Callback form');
       const cbForm = cbBtn.closest('form');
@@ -856,7 +886,7 @@ try {
   const inlineCsvThreeBadRowsRepairedOk = await cdp.evaluate(
     sessionId,
     `${runtimePrelude}
-      await clickNav('Import & Audit');
+      await clickNav('Import data');
       findButton('Load 3-Bad-Row Sample').click();
       await wait(60);
       findButton('Apply Mapping & Run Audit').click();
@@ -921,14 +951,14 @@ try {
   const parentPortalAndResolveOk = await cdp.evaluate(
     sessionId,
     `${runtimePrelude}
-      await clickNav('Parent Portal');
+      await clickNav('Family portal');
       const parentSelect = document.getElementById('parent-student-select');
       const nikhilOption = Array.from(parentSelect.options).find((o) => o.textContent?.includes('Nikhil Joshi'));
-      if (!nikhilOption) throw new Error('Nikhil Joshi missing in Parent Portal selector');
+      if (!nikhilOption) throw new Error('Nikhil Joshi missing in Family portal selector');
       setControlValue(parentSelect, nikhilOption.value);
       await waitForCondition(
         () => document.body.textContent?.includes('Approved Installment Schedule') && document.body.textContent?.includes('Installment #4') && document.body.textContent?.includes('UTR-CHROME-99'),
-        'Parent Portal schedule & receipt',
+        'Family portal schedule & receipt',
       );
       setControlValue(document.getElementById('parent-req-msg'), 'Need monthly salary date alignment for next installment.');
       await wait(40);
@@ -937,7 +967,7 @@ try {
         () => document.body.textContent?.includes('Need monthly salary date alignment'),
         'Submitted Parent Request card',
       );
-      await clickNav('Fee Desk');
+      await clickNav('Fees');
       await waitForCondition(
         () => document.body.textContent?.includes('Open Guardian Portal Requests (1)'),
         'Fee Desk open guardian request banner',

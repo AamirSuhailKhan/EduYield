@@ -415,7 +415,7 @@ async function main() {
 
     const switchTab = async (label: string) => {
       await cdp!.evaluate(sessionId, `
-        const btn = Array.from(document.querySelectorAll('nav button, aside button')).find(b => b.textContent?.includes(${JSON.stringify(label)}));
+        const btn = Array.from(document.querySelectorAll('nav button, aside button')).find(b => b.getClientRects().length > 0 && b.textContent?.includes(${JSON.stringify(label)}));
         btn?.click();
       `);
       await cdp!.evaluate(sessionId, `
@@ -429,14 +429,15 @@ async function main() {
     };
 
     // 5. Verify Governance shows PostgreSQL Backend Live & Fail-Closed Production Safety Gates
-    await switchTab('Governance');
+    await switchTab('Settings');
     await waitBodyText('PostgreSQL Database (Transactional CAS)');
+    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-access"]')?.click();`);
     await waitBodyText('Production Safety Gates & External Blocker Status (Fail-Closed)');
     await shot(sessionId, '02_fullstack_governance_postgres');
 
     // 6. Admissions Desk: Add Lead -> Verify HTTP 409 Duplicate Phone Guard -> Log Timeline Note
     await switchTab('Admissions');
-    await waitBodyText('Admissions Recovery Desk');
+    await waitBodyText('Track enquiries, contact families');
     await cdp.evaluate(sessionId, `
       const setNative = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -483,8 +484,8 @@ async function main() {
     await shot(sessionId, '03_fullstack_admissions_postgres');
 
     // 7. Fee Desk: Add Fee Account + Record Payment in PostgreSQL
-    await switchTab('Fee Desk');
-    await waitBodyText('Fee Collection Desk');
+    await switchTab('Fees');
+    await waitBodyText('Review outstanding fees');
     await cdp.evaluate(sessionId, `
       const setNative = (el, val) => {
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -523,7 +524,8 @@ async function main() {
     await shot(sessionId, '04_fullstack_fees_postgres');
 
     // 8. Playbooks & AI: Add Custom Workflow Rule + Run Server Workflow Evaluation Engine
-    await switchTab('Playbooks');
+    await switchTab('Automation');
+    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-rules"]')?.click();`);
     await waitBodyText('Workflow Automation Engine');
     await cdp.evaluate(sessionId, `
       const setNative = (el, val) => {
@@ -551,6 +553,7 @@ async function main() {
 
     // 9. Import & Audit: Toggle onboarding checklist (PUT /api/tenants/:id/onboarding CAS v0 -> v1)
     await switchTab('Import');
+    await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('.studio-mode-tabs button')).find(b=>b.textContent?.includes('Launch checklist'))?.click();`);
     await waitBodyText('Persisted per-tenant checklist (server revision v0)');
     await cdp.evaluate(sessionId, `
       const cb = document.querySelector('input[type="checkbox"]');
@@ -569,17 +572,20 @@ async function main() {
     await waitBodyText('Nalanda E2E School', 10000);
     await switchTab('Admissions');
     await waitBodyText('Aarav Postgres Lead');
-    await switchTab('Fee Desk');
+    await switchTab('Fees');
     await waitBodyText('₹45,000');
-    await switchTab('Playbooks');
+    await switchTab('Automation');
+    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-rules"]')?.click();`);
     await waitBodyText('New Lead Auto-Task E2E');
-    await switchTab('Task Queue');
+    await switchTab('My tasks');
     await waitBodyText('Aarav Postgres Lead');
     await shot(sessionId, '06_fullstack_tasks_persisted');
     await switchTab('Import');
+    await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('.studio-mode-tabs button')).find(b=>b.textContent?.includes('Launch checklist'))?.click();`);
     await waitBodyText('Persisted per-tenant checklist (server revision v1)');
-    await switchTab('Governance');
+    await switchTab('Settings');
     await waitBodyText('PostgreSQL Database (Transactional CAS)');
+    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-access"]')?.click();`);
     await waitBodyText('Recent Server Audit Events');
     await waitBodyText('lead.created');
 

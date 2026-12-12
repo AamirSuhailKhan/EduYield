@@ -121,6 +121,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
   onBatchCsvImport,
   onRefreshWorkspace,
 }) => {
+  const [importPanel, setImportPanel] = useState<'records' | 'readiness'>('records');
   const [importType, setImportType] = useState<'leads' | 'fees'>('leads');
   const [csvText, setCsvText] = useState(isDemo ? SAMPLE_LEADS_CSV : 'student,guardian,phone,course,source,value\n');
   const [columnMap, setColumnMap] = useState<Record<string, string>>({});
@@ -467,18 +468,20 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
   }
 
   return (
-    <div className="ey-view space-y-6">
+    <div className="ey-view studio-auditimport space-y-6">
       <div className="ey-page-heading">
         <p className="text-xs text-slate-500">
           48-Hour Free Leakage Audit · Column Mapper &amp; Rollback · {instituteName}
         </p>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
-          Data Import &amp; Onboarding Readiness
+          Import records
         </h1>
       </div>
 
+      <nav className="studio-mode-tabs" aria-label="Import and readiness"><button type="button" aria-pressed={importPanel==='records'} onClick={()=>setImportPanel('records')}>Import records</button><button type="button" aria-pressed={importPanel==='readiness'} onClick={()=>setImportPanel('readiness')}>Launch checklist</button></nav>
+      <div hidden={importPanel!=='records'} className="ey-import-steps" aria-label="Import workflow"><div><span>1</span><div><strong>Prepare</strong><small>Choose your record type.</small></div></div><div><span>2</span><div><strong>Map columns</strong><small>Match fields and check the data.</small></div></div><div><span>3</span><div><strong>Review</strong><small>Inspect the audit before importing.</small></div></div></div>
       {/* Onboarding Progress + Live API Health */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <div hidden={importPanel!=='readiness'} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Guided Institution Onboarding Progress</h2>
@@ -511,9 +514,9 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 gap-6 items-start">
         {/* Left: CSV Upload, Column Mapper & Dedupe Engine */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div hidden={importPanel!=='records'} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <FileSpreadsheet className="w-5 h-5 text-[#0F4C3A]" />
@@ -795,7 +798,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
         </div>
 
         {/* Right: Trust & Compliance Launch Checklist */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div hidden={importPanel!=='readiness'} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Trust &amp; Compliance Checklist</h2>
             <p className="text-xs text-slate-500 mt-0.5">

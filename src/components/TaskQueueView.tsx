@@ -164,14 +164,14 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
   }
 
   return (
-    <div className="ey-view space-y-6">
+    <div className="ey-view studio-taskqueue space-y-6">
       <div className="ey-page-heading flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <p className="text-xs text-slate-500">
-            Operator workbench · Manual contact, SLA timers & outcome logging · {instituteName}
+            See what needs attention next and record each follow-up · {instituteName}
           </p>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
-            Operator Task Queue
+            My tasks
           </h1>
           <div className="flex flex-wrap items-center gap-3 mt-1">
             <button type="button" className="ey-secondary-action" onClick={onGenerateReviews}>Generate today’s fee review tasks <span aria-hidden="true">↗</span></button>
@@ -428,11 +428,15 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
                     type="button"
                     onClick={() => {
                       setSelectedTaskId(task.id);
+                      if (window.matchMedia('(max-width: 1023px)').matches) {
+                        requestAnimationFrame(() => document.getElementById('ey-task-workbench')?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }));
+                      }
                       setAiResult(null);
                       setAiError(null);
                       setValidationError(null);
                     }}
-                    className={`w-full text-left p-4 transition-colors block ${
+                    aria-pressed={isSelected}
+                    className={`ey-task-item w-full text-left p-4 transition-colors block ${
                       isSelected ? 'bg-[#F0F7F4]' : 'hover:bg-slate-50'
                     }`}
                   >
@@ -464,7 +468,7 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
         </div>
 
         {/* Right: Active Call Workbench + Script Skeleton */}
-        <div className="lg:col-span-7 space-y-5">
+        <div id="ey-task-workbench" className="lg:col-span-7 space-y-5">
           {!activeTask ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
               Select a task from the queue to log an operator outcome.

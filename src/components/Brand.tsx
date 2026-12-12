@@ -6,7 +6,7 @@ export function Brand({ light = false }: { light?: boolean }) {
       <span className="ey-mark" aria-hidden="true">
         <svg viewBox="0 0 32 32" fill="none">
           <path d="M7 23V15L14 19V11L21 15V7L26 10V21L16 27L7 23Z" fill="currentColor" />
-          <path d="M7 15L14 19L21 15L26 10" stroke="#baff8a" strokeWidth="1.5" strokeLinejoin="round" />
+          <path d="M7 15L14 19L21 15L26 10" stroke="#f9d8a7" strokeWidth="1.5" strokeLinejoin="round" />
         </svg>
       </span>
       <span>

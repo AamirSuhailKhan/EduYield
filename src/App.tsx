@@ -17,6 +17,8 @@ import {
   Plus,
   Lock,
   Users,
+  Search,
+  ArrowRight,
 } from 'lucide-react';
 import {
   auth,
@@ -98,15 +100,27 @@ const AuthModal = lazy(() =>
 type ActiveTab = 'overview' | 'admissions' | 'fees' | 'tasks' | 'playbooks' | 'audit' | 'governance' | 'parent';
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'admissions', label: 'Admissions Desk', icon: UserPlus },
-  { id: 'fees', label: 'Fee Desk', icon: IndianRupee },
-  { id: 'tasks', label: 'Task Queue', icon: PhoneCall },
-  { id: 'playbooks', label: 'Playbooks & AI', icon: BookOpen },
-  { id: 'audit', label: 'Import & Audit', icon: FileSpreadsheet },
-  { id: 'parent', label: 'Parent Portal', icon: Users },
-  { id: 'governance', label: 'Governance & RBAC', icon: Lock },
+  { id: 'overview', label: 'Home', icon: LayoutDashboard },
+  { id: 'admissions', label: 'Admissions', icon: UserPlus },
+  { id: 'fees', label: 'Fees', icon: IndianRupee },
+  { id: 'tasks', label: 'My tasks', icon: PhoneCall },
+  { id: 'playbooks', label: 'Automation', icon: BookOpen },
+  { id: 'audit', label: 'Import data', icon: FileSpreadsheet },
+  { id: 'parent', label: 'Family portal', icon: Users },
+  { id: 'governance', label: 'Settings', icon: Lock },
 ];
+
+const NAV_GROUPS: Array<{ label: string; ids: ActiveTab[] }> = [
+  { label: 'Workspace', ids: ['overview', 'admissions', 'fees', 'tasks'] },
+  { label: 'Tools', ids: ['playbooks', 'audit', 'parent'] },
+  { label: 'Manage', ids: ['governance'] },
+];
+const NAV_HINTS: Record<ActiveTab, string> = {
+  overview: 'Revenue at a glance', tasks: 'Follow-ups that need attention',
+  admissions: 'Manage enquiries and enrolments', fees: 'Review balances and payments',
+  playbooks: 'Templates and communication tools', audit: 'Import records and check readiness',
+  parent: 'Family balances and support', governance: 'Permissions, security and policy',
+};
 
 const KNOWN_PUBLIC_PATHS = new Set([
   '/',
@@ -211,6 +225,27 @@ function EduYieldWorkspace() {
   }, [activeTab]);
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [quickNavOpen, setQuickNavOpen] = useState(false);
+  const [quickNavQuery, setQuickNavQuery] = useState('');
+  useEffect(() => {
+    const handleShortcut = (e: KeyboardEvent) => {
+      if (showLanding || !document.querySelector('.ey-app') || document.querySelector('[role=dialog][aria-modal=true]')) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault(); setQuickNavQuery(''); setQuickNavOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [showLanding]);
+  useEffect(() => {
+    if (showLanding) setQuickNavOpen(false);
+  }, [showLanding]);
+  useEffect(() => {
+    if (!quickNavOpen) return;
+    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') setQuickNavOpen(false); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [quickNavOpen]);
   useEffect(() => {
     if (!mobileNavOpen) return;
     const close = (e: KeyboardEvent) => {
@@ -1560,8 +1595,8 @@ function EduYieldWorkspace() {
 
   if (!authReady || syncingCloud || (user && !activeInstitute)) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50">
-        <div className="w-full max-w-md bg-white border rounded-xl p-6 space-y-4">
+      <div className="ey-onboarding min-h-screen flex items-center justify-center p-6 bg-slate-50">
+        <div className="w-full max-w-md bg-white border rounded-xl p-6 space-y-4"><Brand />
           <h1 className="text-xl font-bold">EduYield workspace</h1>
           {authError && (
             <p role="alert" className="text-red-700 text-sm">
@@ -1729,10 +1764,10 @@ function EduYieldWorkspace() {
     );
   }
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Overview';
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Home';
 
   return (
-    <div className="ey-app min-h-screen flex text-slate-900">
+    <div className={`ey-app min-h-screen flex text-slate-900 ${activeTab === 'parent' ? 'ey-family-shell' : ''} ${activeTab === 'parent' && user && activeMembership?.role === 'Parent' ? 'ey-guardian-shell' : ''}`}><a className="ey-workspace-skip" href="#workspace-main">Skip to workspace content</a>
       {/* Desktop Sidebar Navigation */}
       <aside className="ey-sidebar hidden lg:flex lg:flex-col w-64 shrink-0">
         <div className="ey-sidebar-brand h-16 px-5 flex items-center">
@@ -1759,7 +1794,7 @@ function EduYieldWorkspace() {
         <div className="ey-switcher p-4 space-y-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor="institute-switcher" className="block text-xs font-medium text-slate-500">
-              YOUR INSTITUTE
+              INSTITUTE
             </label>
             {user && (!activeMembership || activeMembership.role !== 'Parent') && (
               <button
@@ -1791,8 +1826,10 @@ function EduYieldWorkspace() {
 
         {/* Nav Links */}
         <nav aria-label="Main navigation" className="ey-main-nav flex-1 p-3 space-y-1">
-          <div className="ey-nav-section">WORKSPACE</div>
-          {visibleNavItems.map((item) => {
+          {NAV_GROUPS.map(group => {
+            const items = group.ids.map(id => visibleNavItems.find(item => item.id === id)).filter((item): item is typeof NAV_ITEMS[number] => Boolean(item));
+            if (!items.length) return null;
+            return <div className="ey-nav-group" key={group.label}><div className="ey-nav-section">{group.label}</div>{items.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -1820,7 +1857,7 @@ function EduYieldWorkspace() {
                 )}
               </button>
             );
-          })}
+          })}</div>; })}
         </nav>
 
         <div className="ey-sidebar-note">
@@ -1832,7 +1869,7 @@ function EduYieldWorkspace() {
             <p>
               {user
                 ? activeMembership
-                  ? `RBAC role: ${activeMembership.role}`
+                  ? `Access: ${activeMembership.role}`
                   : 'Owner-managed records'
                 : 'Explore with fictional data'}
             </p>
@@ -1842,8 +1879,8 @@ function EduYieldWorkspace() {
         <div className="p-4 border-t border-slate-200 space-y-2">
           <label htmlFor="role-switcher" className="block text-xs font-medium text-slate-500">
             {user && activeMembership
-              ? 'Server-enforced RBAC role'
-              : 'Demo role preview (not access control)'}
+              ? 'Your access role'
+              : 'Preview as (demo only)'}
           </label>
           {user && activeMembership ? (
             <div
@@ -1908,8 +1945,11 @@ function EduYieldWorkspace() {
                 ))}
               </select>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
-              {visibleNavItems.map((item) => {
+            <nav aria-label="Mobile navigation" className="ey-main-nav flex-1 p-3 space-y-1">
+              {NAV_GROUPS.map(group => {
+                const items = group.ids.map(id => visibleNavItems.find(item => item.id === id)).filter((item): item is typeof NAV_ITEMS[number] => Boolean(item));
+                if (!items.length) return null;
+                return <div className="ey-nav-group" key={group.label}><div className="ey-nav-section">{group.label}</div>{items.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -1922,14 +1962,14 @@ function EduYieldWorkspace() {
                     }}
                     aria-current={active ? 'page' : undefined}
                     className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg ${
-                      active ? 'bg-[#0F4C3A] text-white' : 'text-slate-700 hover:bg-slate-100'
+                      active ? 'ey-nav-active' : 'text-slate-700 hover:bg-slate-100'
                     }`}
                   >
                     <Icon className="w-4 h-4" />
                     {item.label}
                   </button>
                 );
-              })}
+              })}</div>; })}
               {!user && (
                 <button
                   type="button"
@@ -1943,6 +1983,10 @@ function EduYieldWorkspace() {
                 </button>
               )}
             </nav>
+            <div className="ey-mobile-role p-4 border-t border-slate-200">
+              <label htmlFor="mobile-role-switcher" className="block text-xs font-medium mb-2">{user && activeMembership ? 'Server-enforced role' : 'Preview as (demo only)'}</label>
+              {user && activeMembership ? <p id="mobile-role-switcher">{activeMembership.role}</p> : <select id="mobile-role-switcher" className="w-full rounded-lg border border-slate-200 p-2" value={role} disabled={Boolean(user)} onChange={e => setRole(e.target.value as UserRole)}>{ROLES.map(r => <option key={r}>{r}</option>)}</select>}
+            </div>
           </aside>
         </div>
       )}
@@ -1961,13 +2005,14 @@ function EduYieldWorkspace() {
             </button>
             <div className="flex items-center gap-2 text-sm text-slate-500 truncate">
               <span className="font-display font-semibold text-slate-900 lg:hidden">EduYield</span>
-              <span className="hidden lg:inline text-slate-400">Revenue Desk</span>
+              <span className="hidden lg:inline text-slate-400">Workspace</span>
               <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
               <span className="font-medium text-slate-900 truncate">{activeNavLabel}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <button type="button" className="ey-quick-trigger" aria-label="Find a workspace page" onClick={() => { setQuickNavQuery(''); setQuickNavOpen(true); }}><Search className="w-4 h-4"/><span>Find a page</span><kbd>Ctrl K</kbd></button>
             <span className="ey-mode hidden md:inline-flex">
               <i />
               {user ? 'Private pilot' : 'Demo mode'}
@@ -1996,7 +2041,7 @@ function EduYieldWorkspace() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                Sign In to Sync
+                Sign in
               </button>
             )}
           </div>
@@ -2007,8 +2052,8 @@ function EduYieldWorkspace() {
             ? activeMembership
               ? `Signed-in RBAC workspace (${activeMembership.role}) · Manual pilot · No automated outreach or gateway verification.`
               : 'Private owner workspace · Manual pilot · No automated outreach or gateway verification.'
-            : 'Demo only — sample data, changes are not saved. Do not enter real student information.'}
-          {!cloudConfigured && ' Configure Firebase to enable sign-in.'}
+            : 'You’re exploring a demo. Changes aren’t saved; please use fictional records only.'}
+          {!cloudConfigured && ' Live sign-in is unavailable in this environment.'}
         </div>
         {user && serverRbacMode && accountStatus !== 'active' && (
           <div role="alert" className="bg-amber-50 border-b border-amber-200 px-5 py-2 text-xs text-amber-900 font-medium">
@@ -2034,11 +2079,23 @@ function EduYieldWorkspace() {
           </div>
         )}
 
-        <main
+        {quickNavOpen && <div role="dialog" aria-modal="true" aria-label="Find a workspace page" className="ey-command-backdrop fixed inset-0 z-50 flex items-start justify-center p-4" onClick={() => setQuickNavOpen(false)}>
+          <div className="ey-command" onClick={e => e.stopPropagation()}>
+            <div className="ey-command-search"><Search className="w-5 h-5"/><input autoFocus aria-label="Search workspace pages" placeholder="Search pages, fees, tasks…" value={quickNavQuery} onChange={e => setQuickNavQuery(e.target.value)} onKeyDown={e => {
+              if (e.key !== 'Enter') return;
+              const match = visibleNavItems.find(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase()));
+              if (match) { setActiveTab(match.id); setQuickNavOpen(false); }
+            }}/><button type="button" aria-label="Close page search" onClick={() => setQuickNavOpen(false)}><X className="w-5 h-5"/></button></div>
+            <p className="ey-command-caption">GO TO A PAGE · only available workspace pages</p>
+            <div className="ey-command-results">{visibleNavItems.filter(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase())).map(item => <button type="button" key={item.id} onClick={() => { setActiveTab(item.id); setQuickNavOpen(false); }}><item.icon className="w-5 h-5"/><span><strong>{item.label}</strong><small>{NAV_HINTS[item.id]}</small></span><ArrowRight className="w-4 h-4"/></button>)}{!visibleNavItems.some(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase())) && <p className="p-4 text-sm text-slate-500">No matching pages. Try “fees” or “tasks”.</p>}</div>
+            <div className="ey-command-footer">Enter to open first match · Esc to close</div>
+          </div>
+        </div>}
+        <main id="workspace-main" tabIndex={-1}
           key={`${activeInstitute.id}:${activeTab}`}
           className="ey-main flex-1 w-full max-w-[1540px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8"
         >
-          <Suspense fallback={<div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">Loading workspace module…</div>}>
+          <Suspense fallback={<div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500"><span className="ey-loading-dot"/> Loading workspace module…</div>}>
           {activeTab === 'overview' && (
             <OverviewView
               institute={activeInstitute}
@@ -2048,7 +2105,8 @@ function EduYieldWorkspace() {
               payments={institutePayments}
               branches={workspaceBranches}
               sessions={workspaceSessions}
-              onNavigate={(tab) => setActiveTab(tab)}
+              onNavigate={(tab) => { if (visibleNavItems.some(item => item.id === tab)) setActiveTab(tab); }}
+              allowedDestinations={visibleNavItems.map(item => item.id)}
             />
           )}
 

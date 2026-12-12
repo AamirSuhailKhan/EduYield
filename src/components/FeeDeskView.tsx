@@ -421,15 +421,15 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   }
 
   return (
-    <div className="ey-view space-y-6">
+    <div className="ey-view studio-feedesk space-y-6">
       {/* Header */}
       <div className="ey-page-heading flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <p className="text-xs text-slate-500">
-            Desk B · Manual Fee Ledger & Recovery Review · {instituteName}
+            Review outstanding fees, record payments and manage follow-ups · {instituteName}
           </p>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
-            Fee Collection Desk
+            Fees
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
@@ -481,10 +481,11 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       </div>
 
       {/* Clickable Ageing Buckets Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="ey-ageing-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <button
           type="button"
           onClick={() => setBucketFilter('All')}
+          aria-pressed={bucketFilter === 'All'}
           className={`text-left p-3.5 rounded-xl border transition-colors ${
             bucketFilter === 'All'
               ? 'bg-[#0F4C3A] text-white border-[#0F4C3A]'
@@ -510,6 +511,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
               key={bucket}
               type="button"
               onClick={() => setBucketFilter(bucket)}
+              aria-pressed={active}
               className={`text-left p-3.5 rounded-xl border transition-colors ${
                 active
                   ? 'bg-[#0F4C3A] text-white border-[#0F4C3A]'
@@ -529,7 +531,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       </div>
 
       {/* Status Filter + Search */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="ey-filter-toolbar flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div
           className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto"
           role="tablist"
@@ -631,6 +633,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
         </div>
       )}
 
+      <div className="ey-results-bar" aria-live="polite"><span><strong>{filteredAccounts.length}</strong> of {accounts.length} accounts</span><button type="button" onClick={() => { setBucketFilter('All'); setStatusFilter('All'); setBranchFilter('All'); setSearch(''); }}>Reset filters</button></div>
       {/* Fee Ledger Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">

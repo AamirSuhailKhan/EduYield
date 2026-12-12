@@ -1,14 +1,7 @@
+import { FocusSections } from './FocusSections';
 import { parseJsonSafe, requestAi } from '../lib/aiClient';
 import React, { useMemo, useState } from 'react';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
-} from 'recharts';
+
 import { Copy, Check, Sparkles, ArrowRight, AlertCircle, TrendingUp, Clock3, Wallet, CircleDollarSign, CalendarCheck, Target, Download, Printer } from 'lucide-react';
 import {
   buildDailyFounderDigest,
@@ -33,6 +26,7 @@ interface OverviewViewProps {
   payments?: PaymentReceipt[];
   branches?: Array<{ id: string; name: string; city: string }>;
   sessions?: Array<{ id: string; label: string; active: boolean }>;
+  allowedDestinations?: readonly string[];
   onNavigate: (tab: 'admissions' | 'fees' | 'tasks' | 'playbooks' | 'audit') => void;
 }
 
@@ -51,6 +45,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   branches = [],
   sessions = [],
   onNavigate,
+  allowedDestinations,
 }) => {
   const [copiedDigest, setCopiedDigest] = useState(false);
   const [aiBrief, setAiBrief] = useState<AiWeeklyBrief | null>(null);
@@ -230,91 +225,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     setTimeout(() => setCopiedDigest(false), 1800);
   }
 
-  return (
-    <div className="ey-view space-y-6">
-      {/* Contextual Institute Summary Header */}
-      <div className="ey-overview-hero flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div className="space-y-2"><span className="ey-overview-kicker"><TrendingUp className="w-4 h-4"/> REVENUE OVERVIEW</span>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-            <span className="whitespace-nowrap">{institute.segment}</span>
-            <span aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">{institute.city}</span>
-            <span aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">{institute.activeStudents.toLocaleString('en-IN')} enrolled students</span>
-            <span aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">Viewing as {role}</span>
-            {primaryBranchLabel && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">Branch: {primaryBranchLabel}</span>
-              </>
-            )}
-            {activeSessionLabel && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="whitespace-nowrap">Session: {activeSessionLabel}</span>
-              </>
-            )}
-          </div>
-          <h1 className="text-2xl font-semibold tracking-tight">{institute.name}</h1><p className="ey-overview-desc">Your admissions, fee ledger and next actions in one place.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              const rows = [
-                ['Metric', 'Value', 'Definition / Boundary'].map(escapeCsvCell).join(','),
-                ['Institute', institute.name, `${institute.segment} · ${institute.city}`].map(escapeCsvCell).join(','),
-                ['Active Filters', `Window=${dateWindow}; Branch=${branchFilter}; Source=${sourceFilter}; Course=${courseFilter}`, 'Scope applied to all metrics below'].map(escapeCsvCell).join(','),
-                ['Total Leads', String(admMetrics.totalLeads), 'Active & closed leads in selected workspace'].map(escapeCsvCell).join(','),
-                ['Admitted Count', String(admMetrics.admissionsCount), `Conversion rate: ${admMetrics.conversionRate}% (${monthlyImpact.fastSlaAdmittedCount} <=5m SLA, ${monthlyImpact.recoveredSlaBreachAdmissions} >5m recovered)`].map(escapeCsvCell).join(','),
-                ['Avg Response Minutes', String(admMetrics.avgResponseMinutes), `${admMetrics.slaComplianceRate}% contacted within 5m SLA`].map(escapeCsvCell).join(','),
-                ['Net Fee Collectible (INR)', String(feeMetrics.netCollectible), 'Total fee minus approved concessions'].map(escapeCsvCell).join(','),
-                ['Gateway Verified Collections (INR)', String(monthlyImpact.verifiedGatewayCollections), 'Verified by signed webhook/gateway record'].map(escapeCsvCell).join(','),
-                ['Manual Receipts Pending Verification (INR)', String(monthlyImpact.manualPendingCollections), 'Requires independent bank statement reconciliation'].map(escapeCsvCell).join(','),
-                ['Recorded Collected Total (INR)', String(feeMetrics.totalCollected), `Associated ledger entries (${feeMetrics.collectionEfficiency}%), causality: ${monthlyImpact.causalityStatus}`].map(escapeCsvCell).join(','),
-                ['Outstanding Balance (INR)', String(feeMetrics.totalOutstanding), `${feeMetrics.overdueAccounts} overdue; ${feeMetrics.sensitiveHoldCount} on hold`].map(escapeCsvCell).join(','),
-              ].join('\n');
-              const blob = new Blob([rows], { type: 'text/csv;charset=utf-8;' });
-              const url = URL.createObjectURL(blob);
-              const link = document.createElement('a');
-              link.href = url;
-              link.download = `${institute.id}-executive-summary.csv`;
-              link.click();
-              URL.revokeObjectURL(url);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export Report
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            Print
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('admissions')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            Open Admissions Desk
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('fees')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors whitespace-nowrap shrink-0"
-          >
-            Open Fee Ledger
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+  const [focusSection, setFocusSection] = useState('home');
+  const canVisit = (id: string) => !allowedDestinations || allowedDestinations.includes(id);
+  const newEnquiries = filteredLeads.filter(l => l.stage === 'New').length;
+  const attention = [
+    {title:'New enquiries', detail:'Families awaiting the next admissions step', count:newEnquiries, tab:'admissions' as const, Icon:Target},
+    {title:'Overdue fee accounts', detail:'Review balances and agree on next steps', count:feeMetrics.overdueAccounts, tab:'fees' as const, Icon:Wallet},
+    {title:'Payment mismatches', detail:'Review ledger reconciliation', count:feeMetrics.mismatchedPayments, tab:'fees' as const, Icon:AlertCircle},
+  ].filter(item => canVisit(item.tab));
 
+  return (
+    <div className="ey-view ey-home-view space-y-6">
+      <header className="studio-home-heading"><div><div className="studio-kicker">YOUR WORKSPACE <span> / </span> {institute.city}</div><h1>Good to see you.</h1><p>Here’s what’s happening at {institute.name}.</p></div><div className="studio-home-date"><CalendarCheck size={18}/>{new Intl.DateTimeFormat('en-IN',{weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Kolkata'}).format(new Date())}</div></header>
+      <nav aria-label="Home and reporting" className="studio-mode-tabs"><button type="button" aria-pressed={focusSection==='home'} onClick={()=>setFocusSection('home')}>Today</button><button type="button" aria-pressed={focusSection!=='home'} onClick={()=>setFocusSection('metrics')}>Reports &amp; analytics</button></nav>
+      {focusSection !== 'home' && <FocusSections items={[{ id: 'metrics', label: 'Key metrics' }, { id: 'charts', label: 'Revenue insights' }, { id: 'team', label: 'Team performance' }, { id: 'digest', label: 'Daily report' }, { id: 'impact', label: 'Monthly impact' }]} value={focusSection} onChange={setFocusSection} />}
+      <details className="studio-filters"><summary>Data filters {filtersActive ? '· Active' : '· All records'}</summary>
       {/* Revenue Intelligence Filter Bar */}
       <section aria-label="Revenue filters" className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -396,8 +321,101 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </section>
 
+      </details>
+      <section hidden={focusSection !== 'home'} id="ey-panel-home" className="studio-home-content">
+        <div className="studio-metrics">
+          {[{label:'Total enquiries',value:String(admMetrics.totalLeads),note:`${newEnquiries} new enquiries`,Icon:Target},{label:'Admissions',value:String(admMetrics.admissionsCount),note:`${admMetrics.conversionRate}% conversion`,Icon:TrendingUp},{label:'Fees recorded',value:formatINR(feeMetrics.totalCollected,true),note:`${feeMetrics.collectionEfficiency}% collection ratio`,Icon:Wallet},{label:'Outstanding fees',value:formatINR(feeMetrics.totalOutstanding,true),note:`${feeMetrics.overdueAccounts} overdue accounts`,Icon:CircleDollarSign}].map((item,i)=><article key={item.label} className="studio-metric"><div><span>{item.label}</span><i className={`studio-metric-icon tone-${i}`}><item.Icon size={19}/></i></div><strong>{item.value}</strong><small>{item.note}</small></article>)}
+        </div>
+        <div className="studio-home-grid"><article className="studio-cash-card"><div className="studio-card-heading"><div><small>FEE PERFORMANCE</small><h2>Collection overview</h2></div>{canVisit('fees') && <button onClick={()=>onNavigate('fees')} type="button">View fees <ArrowRight size={15}/></button>}</div><div className="studio-cash-body"><div className="studio-ring" role="img" aria-label={`${feeMetrics.collectionEfficiency}% collection ratio`} style={{background:`conic-gradient(#256b63 ${Math.max(0,Math.min(100,feeMetrics.collectionEfficiency))}%, #e7ebe9 0)`}}><div><strong>{feeMetrics.collectionEfficiency}%</strong><span>recorded</span></div></div><div className="studio-cash-legend"><div><i/><span>Recorded collections<strong>{formatINR(feeMetrics.totalCollected)}</strong></span></div><div><i/><span>Outstanding balance<strong>{formatINR(feeMetrics.totalOutstanding)}</strong></span></div><small>Ledger values, not independently verified settlement.</small></div></div><div className="studio-card-footer">Net collectible <strong>{formatINR(feeMetrics.netCollectible)}</strong></div></article>
+        <article className="studio-attention"><div className="studio-card-heading"><div><small>YOUR NEXT STEPS</small><h2>Needs attention</h2></div><span className="studio-count">{attention.filter(item=>item.count>0).length} categories</span></div><div>{attention.length===0 ? <p className="studio-no-actions">No available action categories for your role.</p> : attention.map(item=><button type="button" key={item.title} onClick={()=>onNavigate(item.tab)} className="studio-attention-row"><i><item.Icon size={18}/></i><span><strong>{item.title}</strong><small>{item.detail}</small></span><b>{item.count}</b><ArrowRight size={16}/></button>)}</div>{canVisit('tasks') && <button className="studio-task-cta" type="button" onClick={()=>onNavigate('tasks')}>Open my tasks <ArrowRight size={17}/></button>}</article></div>
+        <article className="studio-pipeline"><div className="studio-card-heading"><div><small>ADMISSIONS</small><h2>Enquiry pipeline</h2></div>{canVisit('admissions') && <button type="button" onClick={()=>onNavigate('admissions')}>Open admissions <ArrowRight size={15}/></button>}</div><div className="studio-stage-grid">{[{label:'Enquiries',count:admMetrics.totalLeads},{label:'Demos booked',count:admMetrics.demosBooked},{label:'Demos attended',count:admMetrics.demosAttended},{label:'Admitted',count:admMetrics.admissionsCount}].map((item,i)=><div key={item.label}><span>{String(i+1).padStart(2,'0')}</span><strong>{item.count}</strong><small>{item.label}</small><div className="studio-stage-track"><i style={{width:`${Math.min(100,item.count/Math.max(1,admMetrics.totalLeads)*100)}%`}}/></div></div>)}</div><p>Recorded activity counts; stages are not necessarily sequential.</p></article>
+      </section>
+      {/* Contextual Institute Summary Header */}
+      <div hidden={focusSection === 'home'} className="ey-overview-hero flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-2"><span className="ey-overview-kicker"><TrendingUp className="w-4 h-4"/> REVENUE OVERVIEW</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+            <span className="whitespace-nowrap">{institute.segment}</span>
+            <span aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">{institute.city}</span>
+            <span aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">{institute.activeStudents.toLocaleString('en-IN')} enrolled students</span>
+            <span aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">Viewing as {role}</span>
+            {primaryBranchLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">Branch: {primaryBranchLabel}</span>
+              </>
+            )}
+            {activeSessionLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap">Session: {activeSessionLabel}</span>
+              </>
+            )}
+          </div>
+          <h1 className="text-2xl font-semibold tracking-tight">{institute.name}</h1><p className="ey-overview-desc">Your admissions, fee ledger and next actions in one place.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              const rows = [
+                ['Metric', 'Value', 'Definition / Boundary'].map(escapeCsvCell).join(','),
+                ['Institute', institute.name, `${institute.segment} · ${institute.city}`].map(escapeCsvCell).join(','),
+                ['Active Filters', `Window=${dateWindow}; Branch=${branchFilter}; Source=${sourceFilter}; Course=${courseFilter}`, 'Scope applied to all metrics below'].map(escapeCsvCell).join(','),
+                ['Total Leads', String(admMetrics.totalLeads), 'Active & closed leads in selected workspace'].map(escapeCsvCell).join(','),
+                ['Admitted Count', String(admMetrics.admissionsCount), `Conversion rate: ${admMetrics.conversionRate}% (${monthlyImpact.fastSlaAdmittedCount} <=5m SLA, ${monthlyImpact.recoveredSlaBreachAdmissions} >5m recovered)`].map(escapeCsvCell).join(','),
+                ['Avg Response Minutes', String(admMetrics.avgResponseMinutes), `${admMetrics.slaComplianceRate}% contacted within 5m SLA`].map(escapeCsvCell).join(','),
+                ['Net Fee Collectible (INR)', String(feeMetrics.netCollectible), 'Total fee minus approved concessions'].map(escapeCsvCell).join(','),
+                ['Gateway Verified Collections (INR)', String(monthlyImpact.verifiedGatewayCollections), 'Verified by signed webhook/gateway record'].map(escapeCsvCell).join(','),
+                ['Manual Receipts Pending Verification (INR)', String(monthlyImpact.manualPendingCollections), 'Requires independent bank statement reconciliation'].map(escapeCsvCell).join(','),
+                ['Recorded Collected Total (INR)', String(feeMetrics.totalCollected), `Associated ledger entries (${feeMetrics.collectionEfficiency}%), causality: ${monthlyImpact.causalityStatus}`].map(escapeCsvCell).join(','),
+                ['Outstanding Balance (INR)', String(feeMetrics.totalOutstanding), `${feeMetrics.overdueAccounts} overdue; ${feeMetrics.sensitiveHoldCount} on hold`].map(escapeCsvCell).join(','),
+              ].join('\n');
+              const blob = new Blob([rows], { type: 'text/csv;charset=utf-8;' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = `${institute.id}-executive-summary.csv`;
+              link.click();
+              URL.revokeObjectURL(url);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export Report
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Print
+          </button>
+          <button type="button" onClick={() => onNavigate('tasks')} className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium rounded-lg">Today's tasks <ArrowRight className="w-3.5 h-3.5"/></button>
+          <button
+            type="button"
+            onClick={() => onNavigate('admissions')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            Open Admissions Desk
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('fees')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors whitespace-nowrap shrink-0"
+          >
+            Open Fee Ledger
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
       {/* Primary KPI Strip (Single-Elevation Grid, Tabular Numerals) */}
-      <section aria-label="Key revenue metrics" className="ey-kpis grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-3">
+      <section hidden={focusSection !== 'all' && focusSection !== 'metrics'} id="ey-panel-metrics" aria-label="Key revenue metrics" className="ey-kpis grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5">
           <div className="ey-kpi-top"><span className="ey-kpi-icon green"><TrendingUp className="w-4 h-4"/></span></div><p className="ey-kpi-label text-xs font-medium text-slate-500">Estimated admission value</p>
           <p className="text-xl font-semibold text-slate-900 font-mono-num">
@@ -472,7 +490,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </section>
 
       {/* Two Analytical Panels: Admissions Attribution + Fee Ageing Buckets */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <section hidden={focusSection !== 'all' && focusSection !== 'charts'} id="ey-panel-charts" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Admissions Attribution */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex items-start justify-between gap-4">
@@ -488,39 +506,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
 
           <div className="ey-chart-legend"><span><i className="ey-legend-light"/> Leads</span><span><i className="ey-legend-dark"/> Admitted</span></div>
-          <div className="h-56 w-full min-w-0">
-            {sourceBreakdown.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-sm text-slate-500">
-                No admissions leads logged for this institute yet.
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={sourceBreakdown} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                  <XAxis
-                    dataKey="source"
-                    interval={0}
-                    tickFormatter={(label: string) =>
-                      label === 'Scholarship Test' ? 'Scholarship' : label === 'Walk-in QR' ? 'Walk-in' : label
-                    }
-                    tick={{ fontSize: 11, fill: '#475569' }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Bar dataKey="leads" name="Total Leads" fill="#c4d8be" radius={[6, 6, 0, 0]} />
-                  <Bar dataKey="admitted" name="Admitted" fill="#397654" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
+          <div className="ey-chart-list" aria-label="Lead sources, recorded enquiries and admitted students">
+            {sourceBreakdown.length === 0 ? <p className="ey-chart-empty">No admissions leads logged for this institute yet.</p> : sourceBreakdown.map(row => {
+              const max = Math.max(1, ...sourceBreakdown.map(item => item.leads));
+              return <div className="ey-chart-row" key={row.source}>
+                <div className="ey-chart-row-label"><strong>{row.source}</strong><span>{row.admitted} admitted / {row.leads} leads</span></div>
+                <div className="ey-chart-track"><span className="ey-chart-leads" style={{width: `${row.leads / max * 100}%`}}/><span className="ey-chart-admitted" style={{width: `${row.admitted / max * 100}%`}}/></div>
+              </div>;
+            })}
           </div>
 
           <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-xs text-slate-600">
@@ -549,29 +542,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
           </div>
 
-          <div className="h-56 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={ageingChartData} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis dataKey="bucket" tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} tickLine={false} />
-                <YAxis
-                  tickFormatter={(v) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`)}
-                  tick={{ fontSize: 11, fill: '#64748B' }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  formatter={(value) => formatINR(Number(value))}
-                  contentStyle={{
-                    backgroundColor: '#FFFFFF',
-                    border: '1px solid #E2E8F0',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                  }}
-                />
-                <Bar dataKey="amount" name="Outstanding Fee" fill="#c59155" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <div className="ey-chart-list" aria-label="Outstanding fee by ageing bucket">
+            {ageingChartData.map(row => {
+              const max = Math.max(1, ...ageingChartData.map(item => item.amount));
+              return <div className="ey-chart-row" key={row.bucket}>
+                <div className="ey-chart-row-label"><strong>{row.bucket}</strong><span>{formatINR(row.amount)}</span></div>
+                <div className="ey-chart-track"><span className="ey-chart-fee" style={{width: `${row.amount / max * 100}%`}}/></div>
+              </div>;
+            })}
           </div>
 
           <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-xs text-slate-600">
@@ -588,7 +566,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </section>
 
       {/* Counsellor & Operator Performance Breakdown */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'team'} id="ey-panel-team" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Counsellor &amp; Operator Performance</h2>
@@ -638,7 +616,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </section>
 
       {/* Daily 3-Line Founder/Principal WhatsApp Digest + AI Executive Brief */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <section hidden={focusSection !== 'all' && focusSection !== 'digest'} id="ey-panel-digest" className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -744,7 +722,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </section>
 
       {/* Metric Definitions, Attribution & Monthly Impact Report */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'impact'} id="ey-panel-impact" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Monthly Impact &amp; Attribution Summary</h2>

@@ -221,11 +221,11 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
   }
 
   return (
-    <div className="ey-view space-y-6">
+    <div className="ey-view studio-parentportal space-y-6">
       <div className="ey-page-heading flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <p className="text-xs text-slate-500">
-            Parent Self-Service Portal ({isDemo ? 'Preview with sample family records' : 'Guardian View'}) · {instituteName}
+            View your fee statement, receipts and support options ({isDemo ? 'Sample family records' : 'Guardian view'}) · {instituteName}
           </p>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
             Parent & Guardian Fee Portal
@@ -234,7 +234,7 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
         {accounts.length > 0 && (
           <div className="w-full md:w-72">
             <label htmlFor="parent-student-select" className="block text-xs font-medium text-slate-600 mb-1">
-              Preview Student Record
+              {isDemo ? 'Preview Student Record' : 'Select student'}
             </label>
             <select
               id="parent-student-select"
@@ -286,7 +286,7 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+              <div className="ey-family-balances grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
                 <div className="bg-[#F8F9FB] border border-slate-200 rounded-lg p-3">
                   <div className="text-[11px] text-slate-500">Total Fee</div>
                   <div className="font-mono-num font-semibold text-slate-900 mt-1">

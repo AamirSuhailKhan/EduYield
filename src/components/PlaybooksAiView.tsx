@@ -1,3 +1,4 @@
+import { FocusSections } from './FocusSections';
 import { parseJsonSafe, requestAi } from '../lib/aiClient';
 import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Sparkles, Copy, Check, AlertCircle, Play } from 'lucide-react';
@@ -280,19 +281,22 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
     (t) => tplFilter === 'all' || t.desk === tplFilter,
   );
 
+  const [focusSection, setFocusSection] = useState('templates');
+
   return (
-    <div className="ey-view space-y-6">
+    <div className="ey-view studio-playbooksai space-y-6">
       <div className="ey-page-heading">
         <p className="text-xs text-slate-500">
-          Trust & Tone Protection · Multilingual English & Hindi Playbooks · {instituteName}
+          Prepare respectful messages, review safety and manage templates · {instituteName}
         </p>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
-          Playbooks, Templates & AI Copilot
+          Automation & messages
         </h1>
       </div>
 
+      <FocusSections items={[{ id: 'assist', label: 'AI assistance' }, { id: 'policy', label: 'Message safety' }, { id: 'rules', label: 'Workflow rules' }, { id: 'templates', label: 'Templates' }, { id: 'schedule', label: 'Reminder schedule' }]} value={focusSection} onChange={setFocusSection} />
       {/* Two AI Operator Tools Side-by-Side */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <section hidden={focusSection !== 'all' && focusSection !== 'assist'} id="ey-panel-assist" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* AI Tone & Conduct Checker */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-start justify-between gap-3">
@@ -518,7 +522,7 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
       </section>
 
       {/* Outbound Communication Compliance Gate Simulator */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'policy'} id="ey-panel-policy" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Pre-Dispatch Communication Policy & Template Gate</h2>
@@ -658,7 +662,7 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
       </section>
 
       {/* Workflow Automation Rules & Dry-Run Evaluator */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'rules'} id="ey-panel-rules" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Workflow Automation Engine (Idempotent Dry-Run)</h2>
@@ -759,7 +763,7 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
       </section>
 
       {/* Pre-Approved Multilingual Templates */}
-      <section className="space-y-4">
+      <section hidden={focusSection !== 'all' && focusSection !== 'templates'} id="ey-panel-templates" className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">Draft WhatsApp templates — approval required</h2>
@@ -809,7 +813,7 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
       </section>
 
       {/* Default Fee Reminder Cadence SOP Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <section hidden={focusSection !== 'all' && focusSection !== 'schedule'} id="ey-panel-schedule" className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200">
           <h2 className="text-base font-semibold text-slate-900">Standard Fee Reminder Cadence SOP</h2>
           <p className="text-xs text-slate-500 mt-0.5">

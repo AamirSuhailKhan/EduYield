@@ -42,3 +42,11 @@ firebase emulators:exec --only auth,firestore --project demo-eduyield "node scri
 - **Security, Privacy & Finance:** [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/PRIVACY_AND_COMPLIANCE.md`](docs/PRIVACY_AND_COMPLIANCE.md) · [`docs/PAYMENT_RECONCILIATION.md`](docs/PAYMENT_RECONCILIATION.md) · [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md)
 - **Operations & DevOps:** [`docs/TESTING.md`](docs/TESTING.md) · [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) · [`docs/BACKUP_AND_RESTORE.md`](docs/BACKUP_AND_RESTORE.md) · [`docs/INCIDENT_RESPONSE.md`](docs/INCIDENT_RESPONSE.md) · [`docs/OPERATIONS_SOP.md`](docs/OPERATIONS_SOP.md) · [`docs/CUSTOMER_ONBOARDING.md`](docs/CUSTOMER_ONBOARDING.md)
 - **Commercial & Roadmap:** [`docs/GO_TO_MARKET.md`](docs/GO_TO_MARKET.md) · [`docs/PILOT_TEMPLATES.md`](docs/PILOT_TEMPLATES.md) · [`docs/BUSINESS_MODEL.md`](docs/BUSINESS_MODEL.md) · [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md)
+
+
+## Focus UI redesign
+
+See [Focus redesign and verification](docs/FOCUS_REDESIGN_2026-12-11.md) for the new navigation, module-specific usability improvements, design system and current testing limitations.
+
+## Studio redesign
+See [Studio implementation and verification](docs/STUDIO_REDESIGN_2026-12-11.md) for the latest UI iteration and its verification limitations.

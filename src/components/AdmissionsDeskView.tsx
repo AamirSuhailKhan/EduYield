@@ -340,15 +340,15 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   }
 
   return (
-    <div className="ey-view space-y-6">
+    <div className="ey-view studio-admissionsdesk space-y-6">
       {/* Header Row */}
       <div className="ey-page-heading flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <p className="text-xs text-slate-500">
-            Desk A · 5-Minute Lead Response SLA · {instituteName}
+            Track enquiries, contact families and move students towards admission · {instituteName}
           </p>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
-            Admissions Recovery Desk
+            Admissions
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -440,29 +440,8 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       )}
 
       {/* Filter & Search Toolbar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div
-          className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto"
-          role="tablist"
-          aria-label="Filter leads by stage"
-        >
-          {STAGE_FILTERS.map((stage) => (
-            <button
-              key={stage}
-              type="button"
-              role="tab"
-              aria-selected={stageFilter === stage}
-              onClick={() => setStageFilter(stage)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                stageFilter === stage
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {stage}
-            </button>
-          ))}
-        </div>
+      <div className="ey-filter-toolbar flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <label className="studio-stage-select"><span>Pipeline stage</span><select aria-label="Filter leads by stage" value={stageFilter} onChange={e=>setStageFilter(e.target.value as 'All' | LeadStage)}>{STAGE_FILTERS.map(stage=><option key={stage} value={stage}>{stage === 'All' ? 'All stages' : stage}</option>)}</select></label>
 
         <div className="relative w-full lg:w-72">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -541,27 +520,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
               ))}
             </select>
           )}
-          {sourceBreakdown.map((src) => {
-            const active = sourceFilter === src.name;
-            return (
-              <button
-                key={src.name}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setSourceFilter((prev) => (prev === src.name ? 'All' : src.name))}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors ${
-                  active
-                    ? 'bg-[#0F4C3A] text-white border-[#0F4C3A]'
-                    : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
-                }`}
-              >
-                <strong className={active ? 'text-white' : 'text-slate-800'}>{src.name}:</strong>
-                <span className="font-mono-num">
-                  {src.total} ({src.admitted} adm)
-                </span>
-              </button>
-            );
-          })}
+          <label className="studio-source-select"><span>Source</span><select aria-label="Filter leads by source" value={sourceFilter} onChange={e=>setSourceFilter(e.target.value)}><option value="All">All sources</option>{sourceBreakdown.map(src=><option key={src.name} value={src.name}>{src.name} ({src.total} leads, {src.admitted} admitted)</option>)}</select></label>
         </div>
 
         {onBulkAssign && selectedLeadIds.length > 0 && (
@@ -639,6 +598,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
         </section>
       )}
 
+      <div className="ey-results-bar" aria-live="polite"><span><strong>{filteredLeads.length}</strong> of {leads.length} enquiries</span><button type="button" onClick={() => { setStageFilter('All'); setBranchFilter('All'); setSourceFilter('All'); setBreachedOnly(false); setSearch(''); }}>Reset filters</button></div>
       {/* Kanban Board View */}
       {viewMode === 'kanban' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">

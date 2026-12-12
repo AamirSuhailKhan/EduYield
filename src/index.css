@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import './landing.css';
 @import './workspace.css';
+@import './design-system.css';
+@import './studio.css';
 
 @layer base {
   :root {
