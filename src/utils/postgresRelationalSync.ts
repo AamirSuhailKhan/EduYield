@@ -238,4 +238,568 @@ export async function syncSnapshotToRelationalTables(
       ],
     );
   }
+
+  // Migration 004 normalized ERP tables (synced only when 004 has been applied).
+  const hasErpRes = await client.query<{ tbl: string | null }>(
+    "SELECT to_regclass('public.erp_students')::text AS tbl",
+  );
+  if (hasErpRes.rows[0]?.tbl) {
+    const setTenantScope = async (instituteId: string) => {
+      await client.query("SELECT set_config('app.current_institute_id', $1, true)", [
+        externalIdToUuid(instituteId),
+      ]);
+    };
+
+    try {
+      for (const [instId, entitlements] of snapshot.moduleEntitlements ?? []) {
+        await client.query(
+          `UPDATE tenants SET enabled_modules_json = $2::jsonb, updated_at = NOW() WHERE id = $1::uuid`,
+          [externalIdToUuid(instId), JSON.stringify(entitlements)],
+        );
+      }
+
+      for (const cls of snapshot.classesBatches ?? []) {
+        await setTenantScope(cls.instituteId);
+        await client.query(
+          `INSERT INTO erp_classes_batches (
+             id, institute_id, branch_id, session_label, mode, name, code, capacity, annual_fee_paise, homeroom_teacher, created_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11)
+           ON CONFLICT (id) DO UPDATE SET
+             mode = EXCLUDED.mode,
+             name = EXCLUDED.name,
+             code = EXCLUDED.code,
+             capacity = EXCLUDED.capacity,
+             annual_fee_paise = EXCLUDED.annual_fee_paise,
+             homeroom_teacher = EXCLUDED.homeroom_teacher`,
+          [
+            externalIdToUuid(cls.id),
+            externalIdToUuid(cls.instituteId),
+            cls.branchId ? externalIdToUuid(cls.branchId) : null,
+            cls.sessionLabel.slice(0, 40),
+            cls.mode,
+            cls.name.slice(0, 120),
+            cls.code.slice(0, 40),
+            Math.max(1, Math.trunc(cls.capacity || 40)),
+            asPaise(Math.max(0, cls.annualFeeInr || 0)),
+            cls.homeroomTeacher ? cls.homeroomTeacher.slice(0, 120) : null,
+            cls.createdAt,
+          ],
+        );
+      }
+
+      const validLeadIds = new Set(snapshot.leads.map((l) => l.id));
+      for (const stu of snapshot.erpStudents ?? []) {
+        await setTenantScope(stu.instituteId);
+        await client.query(
+          `INSERT INTO erp_students (
+             id, institute_id, branch_id, class_batch_id, origin_lead_id, admission_no,
+             student_name, guardian_name, guardian_phone, guardian_email, session_label,
+             class_batch_name, roll_no, status, enrolled_at, updated_at
+           ) VALUES (
+             $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6,
+             $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW()
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             branch_id = EXCLUDED.branch_id,
+             class_batch_id = EXCLUDED.class_batch_id,
+             class_batch_name = EXCLUDED.class_batch_name,
+             session_label = EXCLUDED.session_label,
+             roll_no = EXCLUDED.roll_no,
+             status = EXCLUDED.status,
+             guardian_name = EXCLUDED.guardian_name,
+             guardian_phone = EXCLUDED.guardian_phone,
+             guardian_email = EXCLUDED.guardian_email,
+             updated_at = NOW()`,
+          [
+            externalIdToUuid(stu.id),
+            externalIdToUuid(stu.instituteId),
+            stu.branchId ? externalIdToUuid(stu.branchId) : null,
+            stu.classBatchId ? externalIdToUuid(stu.classBatchId) : null,
+            stu.originLeadId && validLeadIds.has(stu.originLeadId) ? externalIdToUuid(stu.originLeadId) : null,
+            stu.admissionNo.slice(0, 48),
+            stu.studentName.slice(0, 120),
+            stu.guardianName.slice(0, 120),
+            stu.guardianPhone.slice(0, 24),
+            stu.guardianEmail ? stu.guardianEmail.slice(0, 200) : null,
+            stu.sessionLabel.slice(0, 40),
+            stu.classBatchName.slice(0, 120),
+            stu.rollNo ? stu.rollNo.slice(0, 32) : null,
+            stu.status,
+            stu.enrolledAt,
+          ],
+        );
+      }
+
+      for (const att of snapshot.attendanceSessions ?? []) {
+        await setTenantScope(att.instituteId);
+        const sessUuid = externalIdToUuid(att.id);
+        await client.query(
+          `INSERT INTO erp_attendance_sessions (
+             id, institute_id, branch_id, class_batch_id, school_date, session_label, status, marked_by, last_correction_reason, updated_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::date, $6, $7, $8, $9, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             status = EXCLUDED.status,
+             marked_by = EXCLUDED.marked_by,
+             last_correction_reason = EXCLUDED.last_correction_reason,
+             updated_at = NOW()`,
+          [
+            sessUuid,
+            externalIdToUuid(att.instituteId),
+            att.branchId ? externalIdToUuid(att.branchId) : null,
+            externalIdToUuid(att.classBatchId),
+            att.schoolDate,
+            att.sessionLabel.slice(0, 40),
+            att.status,
+            att.markedBy.slice(0, 120),
+            att.lastCorrectionReason ? att.lastCorrectionReason.slice(0, 240) : null,
+          ],
+        );
+        for (const entry of att.entries) {
+          await client.query(
+            `INSERT INTO erp_attendance_entries (
+               id, institute_id, attendance_session_id, student_id, status, note
+             ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
+             ON CONFLICT (attendance_session_id, student_id) DO UPDATE SET
+               status = EXCLUDED.status,
+               note = EXCLUDED.note`,
+            [
+              externalIdToUuid(`${att.id}:${entry.studentId}`),
+              externalIdToUuid(att.instituteId),
+              sessUuid,
+              externalIdToUuid(entry.studentId),
+              entry.status,
+              (entry.note || '').slice(0, 200),
+            ],
+          );
+        }
+      }
+
+      for (const slot of snapshot.timetableSlots ?? []) {
+        await setTenantScope(slot.instituteId);
+        await client.query(
+          `INSERT INTO erp_timetable_slots (
+             id, institute_id, branch_id, session_label, class_batch_id, day_of_week, period_no, start_time, end_time, subject_name, teacher_name, room
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, $8, $9, $10, $11, $12)
+           ON CONFLICT (id) DO UPDATE SET
+             subject_name = EXCLUDED.subject_name,
+             teacher_name = EXCLUDED.teacher_name,
+             room = EXCLUDED.room`,
+          [
+            externalIdToUuid(slot.id),
+            externalIdToUuid(slot.instituteId),
+            slot.branchId ? externalIdToUuid(slot.branchId) : null,
+            slot.sessionLabel.slice(0, 40),
+            externalIdToUuid(slot.classBatchId),
+            slot.dayOfWeek,
+            slot.periodNo,
+            slot.startTime.slice(0, 16),
+            slot.endTime.slice(0, 16),
+            slot.subjectName.slice(0, 80),
+            slot.teacherName.slice(0, 120),
+            slot.room.slice(0, 48),
+          ],
+        );
+      }
+
+      for (const sub of snapshot.substitutions ?? []) {
+        await setTenantScope(sub.instituteId);
+        await client.query(
+          `INSERT INTO erp_substitutions (
+             id, institute_id, slot_id, substitute_date, original_teacher, substitute_teacher, reason, created_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, $6, $7, $8)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            externalIdToUuid(sub.id),
+            externalIdToUuid(sub.instituteId),
+            externalIdToUuid(sub.slotId),
+            sub.substituteDate,
+            sub.originalTeacher.slice(0, 120),
+            sub.substituteTeacher.slice(0, 120),
+            sub.reason.slice(0, 200),
+            sub.createdAt,
+          ],
+        );
+      }
+
+      for (const hw of snapshot.homeworkAssignments ?? []) {
+        await setTenantScope(hw.instituteId);
+        await client.query(
+          `INSERT INTO erp_homework_assignments (
+             id, institute_id, branch_id, session_label, class_batch_id, subject_name, title, description, due_date, assigned_by, created_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, $8, $9::date, $10, $11)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            externalIdToUuid(hw.id),
+            externalIdToUuid(hw.instituteId),
+            hw.branchId ? externalIdToUuid(hw.branchId) : null,
+            hw.sessionLabel.slice(0, 40),
+            externalIdToUuid(hw.classBatchId),
+            hw.subjectName.slice(0, 80),
+            hw.title.slice(0, 160),
+            hw.description,
+            hw.dueDate,
+            hw.assignedBy.slice(0, 120),
+            hw.createdAt,
+          ],
+        );
+      }
+
+      for (const term of snapshot.examTerms ?? []) {
+        await setTenantScope(term.instituteId);
+        await client.query(
+          `INSERT INTO erp_exam_terms (
+             id, institute_id, branch_id, session_label, class_batch_id, title, subject_name, exam_date, max_marks, pass_marks, status, published_by, published_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6, $7, $8::date, $9, $10, $11, $12, $13)
+           ON CONFLICT (id) DO UPDATE SET
+             status = EXCLUDED.status,
+             published_by = EXCLUDED.published_by,
+             published_at = EXCLUDED.published_at`,
+          [
+            externalIdToUuid(term.id),
+            externalIdToUuid(term.instituteId),
+            term.branchId ? externalIdToUuid(term.branchId) : null,
+            term.sessionLabel.slice(0, 40),
+            externalIdToUuid(term.classBatchId),
+            term.title.slice(0, 120),
+            term.subjectName.slice(0, 80),
+            term.examDate,
+            term.maxMarks,
+            term.passMarks,
+            term.status,
+            term.publishedBy ? term.publishedBy.slice(0, 120) : null,
+            term.publishedAt ?? null,
+          ],
+        );
+      }
+
+      for (const mark of snapshot.examMarks ?? []) {
+        await setTenantScope(mark.instituteId);
+        await client.query(
+          `INSERT INTO erp_exam_marks (
+             id, institute_id, exam_term_id, student_id, marks_obtained, is_absent, grade, remarks, updated_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, NOW())
+           ON CONFLICT (exam_term_id, student_id) DO UPDATE SET
+             marks_obtained = EXCLUDED.marks_obtained,
+             is_absent = EXCLUDED.is_absent,
+             grade = EXCLUDED.grade,
+             remarks = EXCLUDED.remarks,
+             updated_at = NOW()`,
+          [
+            externalIdToUuid(mark.id),
+            externalIdToUuid(mark.instituteId),
+            externalIdToUuid(mark.examTermId),
+            externalIdToUuid(mark.studentId),
+            mark.marksObtained,
+            mark.isAbsent,
+            mark.grade.slice(0, 8),
+            mark.remarks.slice(0, 240),
+          ],
+        );
+      }
+
+      for (const lv of snapshot.staffLeaves ?? []) {
+        await setTenantScope(lv.instituteId);
+        await client.query(
+          `INSERT INTO erp_staff_leaves (
+             id, institute_id, branch_id, staff_name, staff_email, leave_type, start_date, end_date, reason, status, reviewed_by, reviewed_at, created_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::date, $8::date, $9, $10, $11, $12, $13)
+           ON CONFLICT (id) DO UPDATE SET
+             status = EXCLUDED.status,
+             reviewed_by = EXCLUDED.reviewed_by,
+             reviewed_at = EXCLUDED.reviewed_at`,
+          [
+            externalIdToUuid(lv.id),
+            externalIdToUuid(lv.instituteId),
+            lv.branchId ? externalIdToUuid(lv.branchId) : null,
+            lv.staffName.slice(0, 120),
+            lv.staffEmail.slice(0, 200),
+            lv.leaveType,
+            lv.startDate,
+            lv.endDate,
+            lv.reason.slice(0, 240),
+            lv.status,
+            lv.reviewedBy ? lv.reviewedBy.slice(0, 120) : null,
+            lv.reviewedAt ?? null,
+            lv.createdAt,
+          ],
+        );
+      }
+
+      for (const bk of snapshot.libraryBooks ?? []) {
+        await setTenantScope(bk.instituteId);
+        await client.query(
+          `INSERT INTO erp_library_books (
+             id, institute_id, isbn, title, author, category, total_copies, available_copies
+           ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (id) DO UPDATE SET
+             total_copies = EXCLUDED.total_copies,
+             available_copies = EXCLUDED.available_copies`,
+          [
+            externalIdToUuid(bk.id),
+            externalIdToUuid(bk.instituteId),
+            bk.isbn.slice(0, 40),
+            bk.title.slice(0, 180),
+            bk.author.slice(0, 120),
+            bk.category.slice(0, 60),
+            bk.totalCopies,
+            bk.availableCopies,
+          ],
+        );
+      }
+
+      for (const ln of snapshot.libraryLoans ?? []) {
+        await setTenantScope(ln.instituteId);
+        await client.query(
+          `INSERT INTO erp_library_loans (
+             id, institute_id, book_id, borrower_student_id, borrower_name, issued_date, due_date, returned_date, status
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6::date, $7::date, $8::date, $9)
+           ON CONFLICT (id) DO UPDATE SET
+             returned_date = EXCLUDED.returned_date,
+             status = EXCLUDED.status`,
+          [
+            externalIdToUuid(ln.id),
+            externalIdToUuid(ln.instituteId),
+            externalIdToUuid(ln.bookId),
+            externalIdToUuid(ln.borrowerStudentId),
+            ln.borrowerName.slice(0, 120),
+            ln.issuedDate,
+            ln.dueDate,
+            ln.returnedDate ?? null,
+            ln.status,
+          ],
+        );
+      }
+
+      for (const rt of snapshot.transportRoutes ?? []) {
+        await setTenantScope(rt.instituteId);
+        await client.query(
+          `INSERT INTO erp_transport_routes (
+             id, institute_id, route_code, route_name, vehicle_no, driver_name, driver_phone, capacity, monthly_fee_paise
+           ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
+           ON CONFLICT (id) DO UPDATE SET
+             capacity = EXCLUDED.capacity,
+             monthly_fee_paise = EXCLUDED.monthly_fee_paise`,
+          [
+            externalIdToUuid(rt.id),
+            externalIdToUuid(rt.instituteId),
+            rt.routeCode.slice(0, 40),
+            rt.routeName.slice(0, 140),
+            rt.vehicleNo.slice(0, 40),
+            rt.driverName.slice(0, 120),
+            rt.driverPhone.slice(0, 24),
+            rt.capacity,
+            asPaise(Math.max(0, rt.monthlyFeeInr || 0)),
+          ],
+        );
+      }
+
+      for (const alloc of snapshot.transportAllocations ?? []) {
+        await setTenantScope(alloc.instituteId);
+        await client.query(
+          `INSERT INTO erp_transport_allocations (
+             id, institute_id, route_id, student_id, stop_name, status, assigned_at
+           ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7)
+           ON CONFLICT (id) DO UPDATE SET
+             stop_name = EXCLUDED.stop_name,
+             status = EXCLUDED.status`,
+          [
+            externalIdToUuid(alloc.id),
+            externalIdToUuid(alloc.instituteId),
+            externalIdToUuid(alloc.routeId),
+            externalIdToUuid(alloc.studentId),
+            alloc.stopName.slice(0, 120),
+            alloc.status,
+            alloc.assignedAt,
+          ],
+        );
+      }
+
+      // Migration 005 normalized Academic Calendar, Accounting Expenses, Period Locks & HR Payroll tables.
+      const m005TableCheck = await client.query<{ tbl: string | null }>(
+        "SELECT to_regclass('public.erp_payroll_runs')::text AS tbl",
+      );
+      if (m005TableCheck.rows[0]?.tbl) {
+        for (const ev of snapshot.academicEvents ?? []) {
+          await setTenantScope(ev.instituteId);
+          await client.query(
+            `INSERT INTO erp_academic_events (
+               id, institute_id, branch_id, session_label, title, event_type, event_date, end_date, affects_attendance, description, created_by, created_at
+             ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::date, $8::date, $9, $10, $11, $12)
+             ON CONFLICT (id) DO UPDATE SET
+               title = EXCLUDED.title,
+               event_type = EXCLUDED.event_type,
+               event_date = EXCLUDED.event_date,
+               end_date = EXCLUDED.end_date,
+               affects_attendance = EXCLUDED.affects_attendance`,
+            [
+              externalIdToUuid(ev.id),
+              externalIdToUuid(ev.instituteId),
+              ev.branchId ? externalIdToUuid(ev.branchId) : null,
+              ev.sessionLabel.slice(0, 40),
+              ev.title.slice(0, 160),
+              ev.eventType,
+              ev.eventDate,
+              ev.endDate,
+              ev.affectsAttendance,
+              ev.description.slice(0, 300),
+              ev.createdBy.slice(0, 120),
+              ev.createdAt,
+            ],
+          );
+        }
+
+        for (const exp of snapshot.expenses ?? []) {
+          await setTenantScope(exp.instituteId);
+          await client.query(
+            `INSERT INTO erp_expenses (
+               id, institute_id, branch_id, session_label, voucher_no, expense_date, category, vendor_name, description, amount_paise, payment_mode, account_code, status, recorded_by, approved_by, created_at, approved_at
+             ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::date, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+             ON CONFLICT (id) DO UPDATE SET
+               status = EXCLUDED.status,
+               approved_by = EXCLUDED.approved_by,
+               approved_at = EXCLUDED.approved_at`,
+            [
+              externalIdToUuid(exp.id),
+              externalIdToUuid(exp.instituteId),
+              exp.branchId ? externalIdToUuid(exp.branchId) : null,
+              exp.sessionLabel.slice(0, 40),
+              exp.voucherNo.slice(0, 48),
+              exp.expenseDate,
+              exp.category,
+              exp.vendorName.slice(0, 120),
+              exp.description.slice(0, 240),
+              Math.max(1, Math.round(exp.amountPaise)),
+              exp.paymentMode,
+              exp.accountCode.slice(0, 16),
+              exp.status,
+              exp.recordedBy.slice(0, 120),
+              exp.approvedBy ? exp.approvedBy.slice(0, 120) : null,
+              exp.createdAt,
+              exp.approvedAt ?? null,
+            ],
+          );
+        }
+
+        for (const lk of snapshot.accountingPeriodLocks ?? []) {
+          await setTenantScope(lk.instituteId);
+          await client.query(
+            `INSERT INTO erp_accounting_period_locks (
+               id, institute_id, period_key, locked_by, locked_at, note
+             ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)
+             ON CONFLICT (institute_id, period_key) DO NOTHING`,
+            [
+              externalIdToUuid(lk.id),
+              externalIdToUuid(lk.instituteId),
+              lk.periodKey.slice(0, 7),
+              lk.lockedBy.slice(0, 120),
+              lk.lockedAt,
+              lk.note.slice(0, 240),
+            ],
+          );
+        }
+
+        for (const prof of snapshot.payrollProfiles ?? []) {
+          await setTenantScope(prof.instituteId);
+          await client.query(
+            `INSERT INTO erp_payroll_profiles (
+               id, institute_id, branch_id, staff_name, staff_email, designation, department, bank_account_masked, pan_masked, basic_paise, hra_paise, allowances_paise, pf_deduction_paise, pt_deduction_paise, tds_deduction_paise, active, updated_at
+             ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+             ON CONFLICT (institute_id, staff_email) DO UPDATE SET
+               staff_name = EXCLUDED.staff_name,
+               designation = EXCLUDED.designation,
+               basic_paise = EXCLUDED.basic_paise,
+               hra_paise = EXCLUDED.hra_paise,
+               allowances_paise = EXCLUDED.allowances_paise,
+               pf_deduction_paise = EXCLUDED.pf_deduction_paise,
+               pt_deduction_paise = EXCLUDED.pt_deduction_paise,
+               tds_deduction_paise = EXCLUDED.tds_deduction_paise,
+               active = EXCLUDED.active,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              externalIdToUuid(prof.id),
+              externalIdToUuid(prof.instituteId),
+              prof.branchId ? externalIdToUuid(prof.branchId) : null,
+              prof.staffName.slice(0, 120),
+              prof.staffEmail.slice(0, 200),
+              prof.designation.slice(0, 80),
+              prof.department.slice(0, 64),
+              prof.bankAccountMasked.slice(0, 32),
+              prof.panMasked.slice(0, 16),
+              Math.max(0, Math.round(prof.basicPaise)),
+              Math.max(0, Math.round(prof.hraPaise)),
+              Math.max(0, Math.round(prof.allowancesPaise)),
+              Math.max(0, Math.round(prof.pfDeductionPaise)),
+              Math.max(0, Math.round(prof.ptDeductionPaise)),
+              Math.max(0, Math.round(prof.tdsDeductionPaise)),
+              prof.active,
+              prof.updatedAt,
+            ],
+          );
+        }
+
+        for (const run of snapshot.payrollRuns ?? []) {
+          await setTenantScope(run.instituteId);
+          await client.query(
+            `INSERT INTO erp_payroll_runs (
+               id, institute_id, month_key, session_label, status, staff_count, total_gross_paise, total_deductions_paise, total_net_paise, generated_by, locked_by, created_at, locked_at, note
+             ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             ON CONFLICT (institute_id, month_key) DO UPDATE SET
+               status = EXCLUDED.status,
+               staff_count = EXCLUDED.staff_count,
+               total_gross_paise = EXCLUDED.total_gross_paise,
+               total_deductions_paise = EXCLUDED.total_deductions_paise,
+               total_net_paise = EXCLUDED.total_net_paise,
+               locked_by = EXCLUDED.locked_by,
+               locked_at = EXCLUDED.locked_at`,
+            [
+              externalIdToUuid(run.id),
+              externalIdToUuid(run.instituteId),
+              run.monthKey.slice(0, 7),
+              run.sessionLabel.slice(0, 40),
+              run.status,
+              run.staffCount,
+              Math.max(0, Math.round(run.totalGrossPaise)),
+              Math.max(0, Math.round(run.totalDeductionsPaise)),
+              Math.max(0, Math.round(run.totalNetPaise)),
+              run.generatedBy.slice(0, 120),
+              run.lockedBy ? run.lockedBy.slice(0, 120) : null,
+              run.createdAt,
+              run.lockedAt ?? null,
+              run.note.slice(0, 240),
+            ],
+          );
+          for (const item of run.items ?? []) {
+            await setTenantScope(item.instituteId);
+            await client.query(
+              `INSERT INTO erp_payroll_items (
+                 id, institute_id, run_id, profile_id, staff_name, designation, basic_paise, hra_paise, allowances_paise, gross_paise, pf_deduction_paise, pt_deduction_paise, tds_deduction_paise, leave_deduction_paise, net_pay_paise, payout_status
+               ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+               ON CONFLICT (id) DO UPDATE SET
+                 payout_status = EXCLUDED.payout_status`,
+              [
+                externalIdToUuid(item.id),
+                externalIdToUuid(item.instituteId),
+                externalIdToUuid(run.id),
+                externalIdToUuid(item.profileId),
+                item.staffName.slice(0, 120),
+                item.designation.slice(0, 80),
+                Math.max(0, Math.round(item.basicPaise)),
+                Math.max(0, Math.round(item.hraPaise)),
+                Math.max(0, Math.round(item.allowancesPaise)),
+                Math.max(0, Math.round(item.grossPaise)),
+                Math.max(0, Math.round(item.pfDeductionPaise)),
+                Math.max(0, Math.round(item.ptDeductionPaise)),
+                Math.max(0, Math.round(item.tdsDeductionPaise)),
+                Math.max(0, Math.round(item.leaveDeductionPaise)),
+                Math.max(0, Math.round(item.netPayPaise)),
+                item.payoutStatus,
+              ],
+            );
+          }
+        }
+      }
+    } finally {
+      await client.query("SELECT set_config('app.current_institute_id', '', true)");
+    }
+  }
 }

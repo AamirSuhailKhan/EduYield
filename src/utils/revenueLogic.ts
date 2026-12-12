@@ -1,5 +1,5 @@
 export type DeskType = 'admissions' | 'fees' | 'both';
-export type UserRole = 'Owner' | 'Principal' | 'Counsellor' | 'Caller' | 'Accountant';
+export type UserRole = 'Owner' | 'Principal' | 'Counsellor' | 'Caller' | 'Accountant' | 'Teacher';
 
 export type LeadStage =
   | 'New'

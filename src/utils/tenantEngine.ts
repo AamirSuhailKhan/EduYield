@@ -50,6 +50,50 @@ import {
   requiresManagerStageApproval,
   type SupportImpersonationGrant,
 } from '../integrations/contracts.ts';
+import {
+  computeIndianGrade,
+  defaultModuleEntitlements,
+  detectTimetableConflict,
+  filterPublishedReportCardsForStudent,
+  normalizeAdmissionNo,
+  summarizeAttendanceForStudent,
+  validateExamMarkInput,
+  type AttendanceStatus,
+  type DayOfWeek,
+  type ErpAttendanceEntry,
+  type ErpAttendanceSessionRecord,
+  type ErpClassBatchRecord,
+  type ErpClassMode,
+  type ErpExamMarkRecord,
+  type ErpExamTermRecord,
+  type ErpHomeworkRecord,
+  type ErpLibraryBookRecord,
+  type ErpLibraryLoanRecord,
+  type ErpStaffLeaveRecord,
+  type ErpStudentRecord,
+  type ErpStudentStatus,
+  type ErpSubstitutionRecord,
+  type ErpTimetableSlotRecord,
+  type ErpTransportAllocationRecord,
+  type ErpTransportRouteRecord,
+  type InstituteModuleEntitlements,
+} from './erpEngine.ts';
+import {
+  buildDoubleEntryTrialBalance,
+  computePayrollItemAmounts,
+  extractPeriodKey,
+  inrToPaise,
+  type AcademicEventType,
+  type ErpAcademicEventRecord,
+  type ErpAccountingPeriodLockRecord,
+  type ErpExpenseRecord,
+  type ErpPayrollItemRecord,
+  type ErpPayrollProfileRecord,
+  type ErpPayrollRunRecord,
+  type ExpenseCategory,
+  type ExpensePaymentMode,
+  type TrialBalanceReport,
+} from './accountingPayrollEngine.ts';
 
 export interface BranchRecord {
   id: string;
@@ -438,6 +482,25 @@ export class TenantDataStore {
   private commsChannelConfigs = new Map<string, CommsChannelConfig>();
   private b2bInvoiceDrafts = new Map<string, B2bInvoiceDraftRecord>();
   private b2bCreditNotes = new Map<string, B2bCreditNoteRecord>();
+  private moduleEntitlements = new Map<string, InstituteModuleEntitlements>();
+  private classesBatches = new Map<string, ErpClassBatchRecord>();
+  private erpStudents = new Map<string, ErpStudentRecord>();
+  private attendanceSessions = new Map<string, ErpAttendanceSessionRecord>();
+  private timetableSlots = new Map<string, ErpTimetableSlotRecord>();
+  private substitutions = new Map<string, ErpSubstitutionRecord>();
+  private homeworkAssignments = new Map<string, ErpHomeworkRecord>();
+  private examTerms = new Map<string, ErpExamTermRecord>();
+  private examMarks = new Map<string, ErpExamMarkRecord>();
+  private staffLeaves = new Map<string, ErpStaffLeaveRecord>();
+  private libraryBooks = new Map<string, ErpLibraryBookRecord>();
+  private libraryLoans = new Map<string, ErpLibraryLoanRecord>();
+  private transportRoutes = new Map<string, ErpTransportRouteRecord>();
+  private transportAllocations = new Map<string, ErpTransportAllocationRecord>();
+  private academicEvents = new Map<string, ErpAcademicEventRecord>();
+  private expenses = new Map<string, ErpExpenseRecord>();
+  private accountingPeriodLocks = new Map<string, ErpAccountingPeriodLockRecord>();
+  private payrollProfiles = new Map<string, ErpPayrollProfileRecord>();
+  private payrollRuns = new Map<string, ErpPayrollRunRecord>();
   private readonly persistence?: TenantPersistenceAdapter;
 
   constructor(persistence?: TenantPersistenceAdapter) {
@@ -481,6 +544,25 @@ export class TenantDataStore {
       for (const [k, ccc] of loaded.commsChannelConfigs ?? []) this.commsChannelConfigs.set(k, ccc);
       for (const inv of loaded.b2bInvoiceDrafts ?? []) this.b2bInvoiceDrafts.set(inv.id, inv);
       for (const cn of loaded.b2bCreditNotes ?? []) this.b2bCreditNotes.set(cn.id, cn);
+      for (const [k, me] of loaded.moduleEntitlements ?? []) this.moduleEntitlements.set(k, me);
+      for (const cb of loaded.classesBatches ?? []) this.classesBatches.set(cb.id, cb);
+      for (const stu of loaded.erpStudents ?? []) this.erpStudents.set(stu.id, stu);
+      for (const att of loaded.attendanceSessions ?? []) this.attendanceSessions.set(att.id, att);
+      for (const tt of loaded.timetableSlots ?? []) this.timetableSlots.set(tt.id, tt);
+      for (const sub of loaded.substitutions ?? []) this.substitutions.set(sub.id, sub);
+      for (const hw of loaded.homeworkAssignments ?? []) this.homeworkAssignments.set(hw.id, hw);
+      for (const et of loaded.examTerms ?? []) this.examTerms.set(et.id, et);
+      for (const em of loaded.examMarks ?? []) this.examMarks.set(em.id, em);
+      for (const sl of loaded.staffLeaves ?? []) this.staffLeaves.set(sl.id, sl);
+      for (const lb of loaded.libraryBooks ?? []) this.libraryBooks.set(lb.id, lb);
+      for (const ll of loaded.libraryLoans ?? []) this.libraryLoans.set(ll.id, ll);
+      for (const tr of loaded.transportRoutes ?? []) this.transportRoutes.set(tr.id, tr);
+      for (const ta of loaded.transportAllocations ?? []) this.transportAllocations.set(ta.id, ta);
+      for (const ev of loaded.academicEvents ?? []) this.academicEvents.set(ev.id, ev);
+      for (const exp of loaded.expenses ?? []) this.expenses.set(exp.id, exp);
+      for (const lk of loaded.accountingPeriodLocks ?? []) this.accountingPeriodLocks.set(lk.id, lk);
+      for (const pp of loaded.payrollProfiles ?? []) this.payrollProfiles.set(pp.id, pp);
+      for (const pr of loaded.payrollRuns ?? []) this.payrollRuns.set(pr.id, pr);
     }
   }
 
@@ -493,6 +575,25 @@ export class TenantDataStore {
       commsChannelConfigs: Array.from(this.commsChannelConfigs.entries()),
       b2bInvoiceDrafts: Array.from(this.b2bInvoiceDrafts.values()),
       b2bCreditNotes: Array.from(this.b2bCreditNotes.values()),
+      moduleEntitlements: Array.from(this.moduleEntitlements.entries()),
+      classesBatches: Array.from(this.classesBatches.values()),
+      erpStudents: Array.from(this.erpStudents.values()),
+      attendanceSessions: Array.from(this.attendanceSessions.values()),
+      timetableSlots: Array.from(this.timetableSlots.values()),
+      substitutions: Array.from(this.substitutions.values()),
+      homeworkAssignments: Array.from(this.homeworkAssignments.values()),
+      examTerms: Array.from(this.examTerms.values()),
+      examMarks: Array.from(this.examMarks.values()),
+      staffLeaves: Array.from(this.staffLeaves.values()),
+      libraryBooks: Array.from(this.libraryBooks.values()),
+      libraryLoans: Array.from(this.libraryLoans.values()),
+      transportRoutes: Array.from(this.transportRoutes.values()),
+      transportAllocations: Array.from(this.transportAllocations.values()),
+      academicEvents: Array.from(this.academicEvents.values()),
+      expenses: Array.from(this.expenses.values()),
+      accountingPeriodLocks: Array.from(this.accountingPeriodLocks.values()),
+      payrollProfiles: Array.from(this.payrollProfiles.values()),
+      payrollRuns: Array.from(this.payrollRuns.values()),
       version: 1,
       savedAt: new Date().toISOString(),
       institutes: Array.from(this.institutes.values()),
@@ -926,6 +1027,33 @@ export class TenantDataStore {
     });
     this.flush();
     return session;
+  }
+
+  activateAcademicSession(params: {
+    instituteId: string;
+    sessionId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): AcademicSessionRecord {
+    const target = this.sessions.get(params.sessionId);
+    if (!target || target.instituteId !== params.instituteId) {
+      throw new Error('Academic session not found in tenant.');
+    }
+    for (const s of this.listSessions(params.instituteId)) {
+      this.sessions.set(s.id, { ...s, active: s.id === target.id });
+    }
+    const updated = this.sessions.get(target.id)!;
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'session.activated',
+      targetType: 'session',
+      targetId: updated.id,
+      summary: `Switched active academic session to ${updated.label}.`,
+    });
+    this.flush();
+    return updated;
   }
 
   getInstituteStatus(instituteId: string): InstituteLifecycleStatus {
@@ -3705,6 +3833,1777 @@ export class TenantDataStore {
     });
     this.flush();
     return note;
+  }
+
+  // ==================== EDUYIELD OS 2027 ERP METHODS ====================
+
+  getModuleEntitlements(instituteId: string): InstituteModuleEntitlements {
+    return this.moduleEntitlements.get(instituteId) ?? defaultModuleEntitlements();
+  }
+
+  updateInstituteSettings(params: {
+    instituteId: string;
+    segment?: Institute['segment'];
+    deskMode?: Institute['deskMode'];
+    entitlements?: Partial<InstituteModuleEntitlements>;
+    actorUserId: string;
+    actorRole: string;
+  }): { institute: Institute; entitlements: InstituteModuleEntitlements } {
+    const inst = this.institutes.get(params.instituteId);
+    if (!inst) throw new Error('Institute not found.');
+    const updatedInst: Institute = {
+      ...inst,
+      segment: params.segment ?? inst.segment,
+      deskMode: params.deskMode ?? inst.deskMode,
+    };
+    this.institutes.set(inst.id, updatedInst);
+
+    const prev = this.getModuleEntitlements(inst.id);
+    const nextEnt: InstituteModuleEntitlements = {
+      admissions: params.entitlements?.admissions ?? prev.admissions,
+      fees: params.entitlements?.fees ?? prev.fees,
+      students: params.entitlements?.students ?? prev.students,
+      academics: params.entitlements?.academics ?? prev.academics,
+      operations: params.entitlements?.operations ?? prev.operations,
+      parent: params.entitlements?.parent ?? prev.parent,
+    };
+    this.moduleEntitlements.set(inst.id, nextEnt);
+
+    this.logAudit({
+      instituteId: inst.id,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'institute.settings_updated',
+      targetType: 'institute',
+      targetId: inst.id,
+      summary: `Updated settings (segment=${updatedInst.segment}, modules=${Object.entries(nextEnt).filter(([, v]) => v).map(([k]) => k).join(',')}).`,
+    });
+    this.flush();
+    return { institute: updatedInst, entitlements: nextEnt };
+  }
+
+  listClassesBatches(instituteId: string, branchIds?: string[]): ErpClassBatchRecord[] {
+    return Array.from(this.classesBatches.values())
+      .filter((c) => {
+        if (c.instituteId !== instituteId) return false;
+        if (branchIds && branchIds.length > 0 && c.branchId && !branchIds.includes(c.branchId)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  createClassBatch(params: {
+    instituteId: string;
+    branchId?: string;
+    sessionLabel?: string;
+    mode?: ErpClassMode;
+    name: string;
+    code?: string;
+    capacity: number;
+    annualFeeInr: number;
+    homeroomTeacher?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpClassBatchRecord {
+    const inst = this.institutes.get(params.instituteId);
+    if (!inst) throw new Error('Institute not found.');
+    const name = params.name.trim().slice(0, 120);
+    if (name.length < 2) throw new Error('Class or batch name must be at least 2 characters.');
+    const sessionLabel = (params.sessionLabel || '2026-27').trim().slice(0, 40) || '2026-27';
+    const dup = this.listClassesBatches(params.instituteId).find(
+      (c) => c.sessionLabel === sessionLabel && c.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (dup) throw new Error(`"${name}" already exists in session ${sessionLabel}.`);
+    const capacity = Math.trunc(Number(params.capacity));
+    if (!Number.isFinite(capacity) || capacity < 1 || capacity > 1000) {
+      throw new Error('Capacity must be between 1 and 1000.');
+    }
+    const fee = Number(params.annualFeeInr);
+    if (!Number.isFinite(fee) || fee < 0 || fee > 50_000_000) {
+      throw new Error('Annual fee must be a valid non-negative INR amount.');
+    }
+    const mode: ErpClassMode =
+      params.mode ?? (inst.segment === 'Coaching' || inst.segment === 'Skill Institute' ? 'Coaching' : 'School');
+    const code = (params.code || name.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10) || 'CLS').slice(0, 40);
+    const rec: ErpClassBatchRecord = {
+      id: `cls-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: params.branchId,
+      sessionLabel,
+      mode,
+      name,
+      code,
+      capacity,
+      annualFeeInr: fee,
+      homeroomTeacher: params.homeroomTeacher?.trim().slice(0, 120) || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    this.classesBatches.set(rec.id, rec);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.class_created',
+      targetType: 'classBatch',
+      targetId: rec.id,
+      summary: `Created ${mode} unit "${name}" (capacity ${capacity}, session ${sessionLabel}).`,
+    });
+    this.flush();
+    return rec;
+  }
+
+  listStudents(instituteId: string, branchIds?: string[]): ErpStudentRecord[] {
+    return Array.from(this.erpStudents.values())
+      .filter((s) => {
+        if (s.instituteId !== instituteId) return false;
+        if (branchIds && branchIds.length > 0 && (!s.branchId || !branchIds.includes(s.branchId))) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.admissionNo.localeCompare(b.admissionNo));
+  }
+
+  createStudent(params: {
+    instituteId: string;
+    branchId?: string;
+    classBatchId?: string;
+    classBatchName?: string;
+    sessionLabel?: string;
+    originLeadId?: string;
+    studentName: string;
+    guardianName: string;
+    guardianPhone: string;
+    guardianEmail?: string;
+    rollNo?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpStudentRecord {
+    const inst = this.institutes.get(params.instituteId);
+    if (!inst) throw new Error('Institute not found.');
+    const studentName = params.studentName.trim().slice(0, 120);
+    const guardianName = params.guardianName.trim().slice(0, 120);
+    if (studentName.length < 2 || guardianName.length < 2) {
+      throw new Error('Student and guardian names must be at least 2 characters.');
+    }
+    const phoneDigits = normalizeIndianMobile(params.guardianPhone);
+    if (!phoneDigits) {
+      throw new Error('Valid 10-digit Indian guardian mobile number is required.');
+    }
+
+    if (params.originLeadId) {
+      const existingByLead = this.listStudents(params.instituteId).find(
+        (s) => s.originLeadId === params.originLeadId,
+      );
+      if (existingByLead) {
+        return existingByLead;
+      }
+    }
+
+    let cls = params.classBatchId ? this.classesBatches.get(params.classBatchId) : undefined;
+    if (cls && cls.instituteId !== params.instituteId) {
+      throw new Error('Class or batch not found in tenant.');
+    }
+    const sessionLabel = (params.sessionLabel || cls?.sessionLabel || '2026-27').trim().slice(0, 40);
+    const classBatchName = (cls?.name || params.classBatchName || 'General Batch').trim().slice(0, 120);
+
+    if (cls) {
+      const enrolledInClass = this.listStudents(params.instituteId).filter(
+        (s) => s.classBatchId === cls.id && s.status === 'active',
+      ).length;
+      if (enrolledInClass >= cls.capacity) {
+        throw new Error(`Capacity reached for "${cls.name}" (${cls.capacity} seats).`);
+      }
+    }
+
+    const existingCount = this.listStudents(params.instituteId).length;
+    const now = new Date().toISOString();
+    const record: ErpStudentRecord = {
+      id: `stu-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: params.branchId ?? cls?.branchId,
+      classBatchId: cls?.id,
+      originLeadId: params.originLeadId,
+      admissionNo: normalizeAdmissionNo(existingCount + 1, sessionLabel),
+      studentName,
+      guardianName,
+      guardianPhone: `+91 ${phoneDigits}`,
+      guardianEmail: params.guardianEmail?.trim().toLowerCase().slice(0, 200) || undefined,
+      sessionLabel,
+      classBatchName,
+      rollNo: params.rollNo?.trim().slice(0, 32) || String(existingCount + 1),
+      status: 'active',
+      enrolledAt: now,
+      updatedAt: now,
+    };
+    this.erpStudents.set(record.id, record);
+    this.institutes.set(inst.id, { ...inst, activeStudents: Math.max(inst.activeStudents, existingCount + 1) });
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'sis.student_enrolled',
+      targetType: 'student',
+      targetId: record.id,
+      summary: `Enrolled student ${record.studentName} (${record.admissionNo}) into ${record.classBatchName}.`,
+    });
+    this.flush();
+    return record;
+  }
+
+  enrollLeadIntoStudent(params: {
+    instituteId: string;
+    leadId: string;
+    classBatchId?: string;
+    createFeeAccount?: boolean;
+    totalFeeInr?: number;
+    actorUserId: string;
+    actorRole: string;
+  }): { student: ErpStudentRecord; lead: LeadRecord; feeAccount?: FeeAccountRecord; alreadyEnrolled: boolean } {
+    const lead = this.leads.get(params.leadId);
+    if (!lead || lead.instituteId !== params.instituteId) {
+      throw new Error('Lead not found in tenant.');
+    }
+
+    const existingStudent = this.listStudents(params.instituteId).find((s) => s.originLeadId === lead.id);
+    if (existingStudent) {
+      const existingFee = this.listFeeAccounts(params.instituteId).find(
+        (f) =>
+          normalizeIndianMobile(f.phone) === normalizeIndianMobile(existingStudent.guardianPhone) &&
+          f.studentName.trim().toLowerCase() === existingStudent.studentName.trim().toLowerCase(),
+      );
+      return { student: existingStudent, lead, feeAccount: existingFee, alreadyEnrolled: true };
+    }
+
+    let cls = params.classBatchId ? this.classesBatches.get(params.classBatchId) : undefined;
+    if (!cls) {
+      cls = this.listClassesBatches(params.instituteId).find(
+        (c) => c.name.trim().toLowerCase() === lead.courseInterest.trim().toLowerCase(),
+      );
+    }
+    if (!cls) {
+      cls = this.createClassBatch({
+        instituteId: params.instituteId,
+        branchId: lead.branchId,
+        name: lead.courseInterest || 'Admissions Intake Cohort',
+        capacity: 60,
+        annualFeeInr: Math.max(0, lead.feeValue || 0),
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+      });
+    }
+
+    const student = this.createStudent({
+      instituteId: params.instituteId,
+      branchId: lead.branchId ?? cls.branchId,
+      classBatchId: cls.id,
+      classBatchName: cls.name,
+      sessionLabel: cls.sessionLabel,
+      originLeadId: lead.id,
+      studentName: lead.studentName,
+      guardianName: lead.guardianName,
+      guardianPhone: lead.phone,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+    });
+
+    const now = new Date().toISOString();
+    const updatedLead: LeadRecord = {
+      ...lead,
+      stage: 'Admitted',
+      firstContactedAt: lead.firstContactedAt ?? now,
+      responseMinutes: lead.responseMinutes ?? 0,
+      lastNote: `Converted to Student ${student.admissionNo} (${student.classBatchName}).`,
+    };
+    this.leads.set(lead.id, updatedLead);
+    const intId = `int-${randomUUID()}`;
+    this.interactions.set(intId, {
+      id: intId,
+      instituteId: params.instituteId,
+      entityId: lead.id,
+      entityType: 'lead',
+      channel: 'Call',
+      outcome: 'Admitted & Enrolled',
+      summary: `Atomic Admission Conversion -> Student ${student.admissionNo} (${student.classBatchName}).`,
+      timestamp: now,
+      actor: params.actorUserId,
+    });
+
+    let feeAccount = this.listFeeAccounts(params.instituteId).find(
+      (f) =>
+        normalizeIndianMobile(f.phone) === normalizeIndianMobile(student.guardianPhone) &&
+        f.studentName.trim().toLowerCase() === student.studentName.trim().toLowerCase() &&
+        f.classBatch.trim().toLowerCase() === student.classBatchName.trim().toLowerCase(),
+    );
+    const feeTotal = params.totalFeeInr ?? (lead.feeValue > 0 ? lead.feeValue : cls.annualFeeInr);
+    if (params.createFeeAccount !== false && !feeAccount && feeTotal > 0) {
+      feeAccount = this.addFeeAccount(
+        {
+          instituteId: params.instituteId,
+          branchId: student.branchId,
+          studentName: student.studentName,
+          guardianName: student.guardianName,
+          phone: student.guardianPhone,
+          classBatch: student.classBatchName,
+          termLabel: `${student.sessionLabel} Admission Fee`,
+          totalFee: feeTotal,
+          concessionAmount: 0,
+          concessionReason: null,
+          concessionApprover: null,
+          paidAmount: 0,
+          dueDate: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10),
+          daysOverdue: 0,
+          paymentMode: 'UPI',
+          reconciliationStatus: 'Pending',
+          autoPayEnrolled: false,
+          holdSensitive: false,
+          holdReason: null,
+          promiseStatus: 'None',
+          promiseDate: null,
+          promiseAmount: null,
+          preferredLanguage: lead.preferredLanguage,
+          cadenceStage: 'Manual review',
+          lastOutboundAt: null,
+        },
+        params.actorUserId,
+        params.actorRole,
+      );
+    }
+
+    this.flush();
+    return { student, lead: updatedLead, feeAccount, alreadyEnrolled: false };
+  }
+
+  updateStudentStatus(params: {
+    instituteId: string;
+    studentId: string;
+    status: ErpStudentStatus;
+    classBatchId?: string;
+    sessionLabel?: string;
+    reason?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpStudentRecord {
+    const existing = this.erpStudents.get(params.studentId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Student not found in tenant.');
+    }
+    let classBatchId = existing.classBatchId;
+    let classBatchName = existing.classBatchName;
+    if (params.classBatchId) {
+      const cls = this.classesBatches.get(params.classBatchId);
+      if (!cls || cls.instituteId !== params.instituteId) {
+        throw new Error('Target class or batch not found in tenant.');
+      }
+      classBatchId = cls.id;
+      classBatchName = cls.name;
+    }
+    const updated: ErpStudentRecord = {
+      ...existing,
+      status: params.status,
+      classBatchId,
+      classBatchName,
+      sessionLabel: params.sessionLabel?.trim().slice(0, 40) || existing.sessionLabel,
+      updatedAt: new Date().toISOString(),
+    };
+    this.erpStudents.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'sis.student_lifecycle_updated',
+      targetType: 'student',
+      targetId: existing.id,
+      summary: `Student ${existing.admissionNo} status ${existing.status} -> ${updated.status} (${updated.classBatchName}, session ${updated.sessionLabel})${params.reason ? `: ${params.reason.slice(0, 100)}` : ''}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  listAttendanceSessions(instituteId: string, branchIds?: string[]): ErpAttendanceSessionRecord[] {
+    return Array.from(this.attendanceSessions.values())
+      .filter((s) => {
+        if (s.instituteId !== instituteId) return false;
+        if (branchIds && branchIds.length > 0 && s.branchId && !branchIds.includes(s.branchId)) return false;
+        return true;
+      })
+      .sort((a, b) => b.schoolDate.localeCompare(a.schoolDate));
+  }
+
+  saveAttendanceSession(params: {
+    instituteId: string;
+    classBatchId: string;
+    schoolDate: string;
+    status: 'draft' | 'submitted';
+    entries: Array<{ studentId: string; status: AttendanceStatus; note?: string }>;
+    correctionReason?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpAttendanceSessionRecord {
+    const cls = this.classesBatches.get(params.classBatchId);
+    if (!cls || cls.instituteId !== params.instituteId) {
+      throw new Error('Class or batch not found in tenant.');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(params.schoolDate)) {
+      throw new Error('Attendance schoolDate must use YYYY-MM-DD format.');
+    }
+    const existing = Array.from(this.attendanceSessions.values()).find(
+      (s) =>
+        s.instituteId === params.instituteId &&
+        s.classBatchId === cls.id &&
+        s.schoolDate === params.schoolDate,
+    );
+    if (existing?.status === 'submitted') {
+      const reason = (params.correctionReason || '').trim();
+      if (reason.length < 5) {
+        throw new Error('Submitted attendance requires a correction reason (min 5 characters) to edit.');
+      }
+    }
+
+    const mappedEntries: ErpAttendanceEntry[] = [];
+    for (const item of params.entries) {
+      const stu = this.erpStudents.get(item.studentId);
+      if (!stu || stu.instituteId !== params.instituteId) {
+        throw new Error(`Student ${item.studentId} does not belong to this institute.`);
+      }
+      mappedEntries.push({
+        studentId: stu.id,
+        studentName: stu.studentName,
+        admissionNo: stu.admissionNo,
+        status: item.status,
+        note: (item.note || '').trim().slice(0, 200),
+      });
+    }
+
+    const now = new Date().toISOString();
+    const record: ErpAttendanceSessionRecord = {
+      id: existing?.id ?? `att-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: cls.branchId,
+      classBatchId: cls.id,
+      classBatchName: cls.name,
+      schoolDate: params.schoolDate,
+      sessionLabel: cls.sessionLabel,
+      status: params.status,
+      markedBy: params.actorUserId,
+      lastCorrectionReason: existing?.status === 'submitted' ? params.correctionReason?.trim().slice(0, 240) : undefined,
+      updatedAt: now,
+      entries: mappedEntries,
+    };
+    this.attendanceSessions.set(record.id, record);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: existing?.status === 'submitted' ? 'academics.attendance_corrected' : 'academics.attendance_saved',
+      targetType: 'attendanceSession',
+      targetId: record.id,
+      summary: `${existing?.status === 'submitted' ? 'Corrected submitted' : `Saved ${params.status}`} attendance for ${cls.name} on ${params.schoolDate} (${mappedEntries.length} students).`,
+    });
+    this.flush();
+    return record;
+  }
+
+  listTimetableSlots(instituteId: string): ErpTimetableSlotRecord[] {
+    return Array.from(this.timetableSlots.values()).filter((s) => s.instituteId === instituteId);
+  }
+
+  createTimetableSlot(params: {
+    instituteId: string;
+    classBatchId: string;
+    dayOfWeek: DayOfWeek;
+    periodNo: number;
+    startTime: string;
+    endTime: string;
+    subjectName: string;
+    teacherName: string;
+    room?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpTimetableSlotRecord {
+    const cls = this.classesBatches.get(params.classBatchId);
+    if (!cls || cls.instituteId !== params.instituteId) {
+      throw new Error('Class or batch not found in tenant.');
+    }
+    const teacherName = params.teacherName.trim().slice(0, 120);
+    const subjectName = params.subjectName.trim().slice(0, 80);
+    if (!teacherName || !subjectName) {
+      throw new Error('Subject and teacher name are required.');
+    }
+    const periodNo = Math.trunc(Number(params.periodNo));
+    if (!Number.isFinite(periodNo) || periodNo < 1 || periodNo > 12) {
+      throw new Error('Period number must be between 1 and 12.');
+    }
+
+    const conflict = detectTimetableConflict(this.listTimetableSlots(params.instituteId), {
+      instituteId: params.instituteId,
+      sessionLabel: cls.sessionLabel,
+      classBatchId: cls.id,
+      dayOfWeek: params.dayOfWeek,
+      periodNo,
+      teacherName,
+    });
+    if (conflict) {
+      const msg =
+        conflict.kind === 'teacher_busy'
+          ? `Schedule conflict: ${teacherName} is already assigned to ${conflict.conflictingSlot.classBatchName} on ${params.dayOfWeek} Period ${periodNo}.`
+          : `Class slot taken: ${cls.name} already has ${conflict.conflictingSlot.subjectName} on ${params.dayOfWeek} Period ${periodNo}.`;
+      const err = new Error(msg) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 409;
+      err.code = conflict.kind === 'teacher_busy' ? 'TEACHER_SCHEDULE_CONFLICT' : 'CLASS_SLOT_TAKEN';
+      throw err;
+    }
+
+    const slot: ErpTimetableSlotRecord = {
+      id: `tt-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: cls.branchId,
+      sessionLabel: cls.sessionLabel,
+      classBatchId: cls.id,
+      classBatchName: cls.name,
+      dayOfWeek: params.dayOfWeek,
+      periodNo,
+      startTime: params.startTime.trim().slice(0, 16),
+      endTime: params.endTime.trim().slice(0, 16),
+      subjectName,
+      teacherName,
+      room: (params.room || '').trim().slice(0, 48),
+    };
+    this.timetableSlots.set(slot.id, slot);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.timetable_slot_created',
+      targetType: 'timetableSlot',
+      targetId: slot.id,
+      summary: `Scheduled ${slot.classBatchName} P${slot.periodNo} (${slot.dayOfWeek}): ${slot.subjectName} with ${slot.teacherName}.`,
+    });
+    this.flush();
+    return slot;
+  }
+
+  listSubstitutions(instituteId: string): ErpSubstitutionRecord[] {
+    return Array.from(this.substitutions.values())
+      .filter((s) => s.instituteId === instituteId)
+      .sort((a, b) => b.substituteDate.localeCompare(a.substituteDate));
+  }
+
+  assignSubstitution(params: {
+    instituteId: string;
+    slotId: string;
+    substituteDate: string;
+    substituteTeacher: string;
+    reason: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpSubstitutionRecord {
+    const slot = this.timetableSlots.get(params.slotId);
+    if (!slot || slot.instituteId !== params.instituteId) {
+      throw new Error('Timetable slot not found in tenant.');
+    }
+    const subTeacher = params.substituteTeacher.trim().slice(0, 120);
+    if (subTeacher.length < 2) throw new Error('Substitute teacher name required.');
+    if (subTeacher.toLowerCase() === slot.teacherName.trim().toLowerCase()) {
+      throw new Error('Substitute teacher must differ from the regular teacher.');
+    }
+    const busyConflict = detectTimetableConflict(this.listTimetableSlots(params.instituteId), {
+      id: slot.id,
+      instituteId: params.instituteId,
+      sessionLabel: slot.sessionLabel,
+      classBatchId: slot.classBatchId,
+      dayOfWeek: slot.dayOfWeek,
+      periodNo: slot.periodNo,
+      teacherName: subTeacher,
+    });
+    if (busyConflict?.kind === 'teacher_busy') {
+      const err = new Error(
+        `Conflict: ${subTeacher} already teaches ${busyConflict.conflictingSlot.classBatchName} during ${slot.dayOfWeek} Period ${slot.periodNo}.`,
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 409;
+      err.code = 'SUBSTITUTE_TEACHER_BUSY';
+      throw err;
+    }
+
+    const rec: ErpSubstitutionRecord = {
+      id: `sub-${randomUUID()}`,
+      instituteId: params.instituteId,
+      slotId: slot.id,
+      classBatchId: slot.classBatchId,
+      classBatchName: slot.classBatchName,
+      dayOfWeek: slot.dayOfWeek,
+      periodNo: slot.periodNo,
+      subjectName: slot.subjectName,
+      substituteDate: params.substituteDate,
+      originalTeacher: slot.teacherName,
+      substituteTeacher: subTeacher,
+      reason: params.reason.trim().slice(0, 200) || 'Scheduled teacher unavailable',
+      createdAt: new Date().toISOString(),
+    };
+    this.substitutions.set(rec.id, rec);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.substitution_assigned',
+      targetType: 'substitution',
+      targetId: rec.id,
+      summary: `Assigned ${rec.substituteTeacher} to cover ${rec.classBatchName} (${rec.subjectName}) on ${rec.substituteDate}.`,
+    });
+    this.flush();
+    return rec;
+  }
+
+  listHomework(instituteId: string): ErpHomeworkRecord[] {
+    return Array.from(this.homeworkAssignments.values())
+      .filter((h) => h.instituteId === instituteId)
+      .sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+  }
+
+  createHomework(params: {
+    instituteId: string;
+    classBatchId: string;
+    subjectName: string;
+    title: string;
+    description: string;
+    dueDate: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpHomeworkRecord {
+    const cls = this.classesBatches.get(params.classBatchId);
+    if (!cls || cls.instituteId !== params.instituteId) {
+      throw new Error('Class or batch not found in tenant.');
+    }
+    const title = params.title.trim().slice(0, 160);
+    if (title.length < 3) throw new Error('Homework title must be at least 3 characters.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(params.dueDate)) throw new Error('Valid due date required.');
+
+    const hw: ErpHomeworkRecord = {
+      id: `hw-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: cls.branchId,
+      sessionLabel: cls.sessionLabel,
+      classBatchId: cls.id,
+      classBatchName: cls.name,
+      subjectName: params.subjectName.trim().slice(0, 80) || 'General',
+      title,
+      description: params.description.trim().slice(0, 1000),
+      dueDate: params.dueDate,
+      assignedBy: params.actorUserId,
+      createdAt: new Date().toISOString(),
+    };
+    this.homeworkAssignments.set(hw.id, hw);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.homework_created',
+      targetType: 'homework',
+      targetId: hw.id,
+      summary: `Assigned "${hw.title}" (${hw.subjectName}) to ${hw.classBatchName}, due ${hw.dueDate}.`,
+    });
+    this.flush();
+    return hw;
+  }
+
+  listExamTerms(instituteId: string): ErpExamTermRecord[] {
+    return Array.from(this.examTerms.values())
+      .filter((e) => e.instituteId === instituteId)
+      .sort((a, b) => b.examDate.localeCompare(a.examDate));
+  }
+
+  createExamTerm(params: {
+    instituteId: string;
+    classBatchId: string;
+    title: string;
+    subjectName: string;
+    examDate: string;
+    maxMarks: number;
+    passMarks: number;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpExamTermRecord {
+    const cls = this.classesBatches.get(params.classBatchId);
+    if (!cls || cls.instituteId !== params.instituteId) {
+      throw new Error('Class or batch not found in tenant.');
+    }
+    const maxMarks = Math.trunc(Number(params.maxMarks));
+    const passMarks = Math.trunc(Number(params.passMarks));
+    if (!Number.isFinite(maxMarks) || maxMarks < 1 || maxMarks > 1000) {
+      throw new Error('Max marks must be between 1 and 1000.');
+    }
+    if (!Number.isFinite(passMarks) || passMarks < 0 || passMarks > maxMarks) {
+      throw new Error('Pass marks must be between 0 and max marks.');
+    }
+
+    const exam: ErpExamTermRecord = {
+      id: `exm-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: cls.branchId,
+      sessionLabel: cls.sessionLabel,
+      classBatchId: cls.id,
+      classBatchName: cls.name,
+      title: params.title.trim().slice(0, 120),
+      subjectName: params.subjectName.trim().slice(0, 80),
+      examDate: params.examDate,
+      maxMarks,
+      passMarks,
+      status: 'draft',
+    };
+    this.examTerms.set(exam.id, exam);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.exam_created',
+      targetType: 'examTerm',
+      targetId: exam.id,
+      summary: `Created draft assessment "${exam.title}" (${exam.subjectName}) for ${cls.name} (Max ${maxMarks}).`,
+    });
+    this.flush();
+    return exam;
+  }
+
+  listExamMarks(instituteId: string, examTermId?: string): ErpExamMarkRecord[] {
+    return Array.from(this.examMarks.values()).filter(
+      (m) => m.instituteId === instituteId && (!examTermId || m.examTermId === examTermId),
+    );
+  }
+
+  saveExamMarks(params: {
+    instituteId: string;
+    examTermId: string;
+    entries: Array<{ studentId: string; marksObtained: number | null; isAbsent: boolean; remarks?: string }>;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpExamMarkRecord[] {
+    const term = this.examTerms.get(params.examTermId);
+    if (!term || term.instituteId !== params.instituteId) {
+      throw new Error('Exam term not found in tenant.');
+    }
+    if (term.status === 'published') {
+      throw new Error('Published exam results are locked; create a moderation revision or new term instead.');
+    }
+    const now = new Date().toISOString();
+    const saved: ErpExamMarkRecord[] = [];
+    for (const item of params.entries) {
+      const stu = this.erpStudents.get(item.studentId);
+      if (!stu || stu.instituteId !== params.instituteId) {
+        throw new Error(`Student ${item.studentId} not found in tenant.`);
+      }
+      const normalizedMarks = validateExamMarkInput(item.marksObtained, Boolean(item.isAbsent), term.maxMarks);
+      const grade = computeIndianGrade(normalizedMarks, term.maxMarks, term.passMarks, Boolean(item.isAbsent));
+      const existing = Array.from(this.examMarks.values()).find(
+        (m) => m.examTermId === term.id && m.studentId === stu.id,
+      );
+      const rec: ErpExamMarkRecord = {
+        id: existing?.id ?? `mrk-${randomUUID()}`,
+        instituteId: params.instituteId,
+        examTermId: term.id,
+        studentId: stu.id,
+        studentName: stu.studentName,
+        admissionNo: stu.admissionNo,
+        marksObtained: normalizedMarks,
+        isAbsent: Boolean(item.isAbsent),
+        grade,
+        remarks: (item.remarks || '').trim().slice(0, 240),
+        updatedAt: now,
+      };
+      this.examMarks.set(rec.id, rec);
+      saved.push(rec);
+    }
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.marks_saved',
+      targetType: 'examTerm',
+      targetId: term.id,
+      summary: `Saved ${saved.length} marks entries for "${term.title}" (${term.classBatchName}).`,
+    });
+    this.flush();
+    return saved;
+  }
+
+  publishExamResults(params: {
+    instituteId: string;
+    examTermId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpExamTermRecord {
+    const term = this.examTerms.get(params.examTermId);
+    if (!term || term.instituteId !== params.instituteId) {
+      throw new Error('Exam term not found in tenant.');
+    }
+    const marks = this.listExamMarks(params.instituteId, term.id);
+    if (marks.length === 0) {
+      throw new Error('Record at least one student mark before publishing results.');
+    }
+    const updated: ErpExamTermRecord = {
+      ...term,
+      status: 'published',
+      publishedBy: params.actorUserId,
+      publishedAt: new Date().toISOString(),
+    };
+    this.examTerms.set(term.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.exam_published',
+      targetType: 'examTerm',
+      targetId: term.id,
+      summary: `Published report cards for "${term.title}" (${term.classBatchName}, ${marks.length} students).`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  getParentAcademicView(instituteId: string, linkedIds: string[]): {
+    students: ErpStudentRecord[];
+    attendanceByStudent: Record<string, ReturnType<typeof summarizeAttendanceForStudent>>;
+    timetableSlots: ErpTimetableSlotRecord[];
+    homework: ErpHomeworkRecord[];
+    academicEvents: ErpAcademicEventRecord[];
+    publishedReports: Array<{ studentId: string; studentName: string; admissionNo: string; classBatchName: string; term: ErpExamTermRecord; mark: ErpExamMarkRecord }>;
+  } {
+    // Allow linkedIds to match either feeAccount.id (via matching normalized guardian phone + student name) OR direct erpStudent.id
+    const allStudents = this.listStudents(instituteId);
+    const linkedFeeAccounts = this.listFeeAccounts(instituteId, linkedIds);
+    const linkedPhoneNames = new Set(
+      linkedFeeAccounts.map(
+        (f) => `${normalizeIndianMobile(f.phone) || ''}|${f.studentName.trim().toLowerCase()}`,
+      ),
+    );
+    const matchedStudents = allStudents.filter(
+      (s) =>
+        linkedIds.includes(s.id) ||
+        linkedPhoneNames.has(`${normalizeIndianMobile(s.guardianPhone) || ''}|${s.studentName.trim().toLowerCase()}`),
+    );
+
+    const sessions = this.listAttendanceSessions(instituteId);
+    const attendanceByStudent: Record<string, ReturnType<typeof summarizeAttendanceForStudent>> = {};
+    const classIds = new Set<string>();
+    const allTerms = this.listExamTerms(instituteId);
+    const allMarks = this.listExamMarks(instituteId);
+    const publishedReports: Array<{
+      studentId: string;
+      studentName: string;
+      admissionNo: string;
+      classBatchName: string;
+      term: ErpExamTermRecord;
+      mark: ErpExamMarkRecord;
+    }> = [];
+
+    for (const stu of matchedStudents) {
+      if (stu.classBatchId) classIds.add(stu.classBatchId);
+      attendanceByStudent[stu.id] = summarizeAttendanceForStudent(stu.id, sessions);
+      const pub = filterPublishedReportCardsForStudent(allTerms, allMarks, stu.id);
+      for (const item of pub) {
+        publishedReports.push({
+          studentId: stu.id,
+          studentName: stu.studentName,
+          admissionNo: stu.admissionNo,
+          classBatchName: stu.classBatchName,
+          term: item.term,
+          mark: item.mark,
+        });
+      }
+    }
+
+    const timetableSlots = this.listTimetableSlots(instituteId).filter((slot) => classIds.has(slot.classBatchId));
+    const homework = this.listHomework(instituteId).filter((hw) => classIds.has(hw.classBatchId));
+    const academicEvents = this.listAcademicEvents(instituteId);
+    return { students: matchedStudents, attendanceByStudent, timetableSlots, homework, publishedReports, academicEvents };
+  }
+
+  listStaffLeaves(instituteId: string): ErpStaffLeaveRecord[] {
+    return Array.from(this.staffLeaves.values())
+      .filter((l) => l.instituteId === instituteId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  createStaffLeave(params: {
+    instituteId: string;
+    branchId?: string;
+    staffName: string;
+    staffEmail: string;
+    leaveType: ErpStaffLeaveRecord['leaveType'];
+    startDate: string;
+    endDate: string;
+    reason: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpStaffLeaveRecord {
+    if (params.endDate < params.startDate) {
+      throw new Error('Leave end date cannot precede start date.');
+    }
+    const rec: ErpStaffLeaveRecord = {
+      id: `lv-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: params.branchId,
+      staffName: params.staffName.trim().slice(0, 120) || 'Staff Member',
+      staffEmail: params.staffEmail.trim().toLowerCase().slice(0, 200),
+      leaveType: params.leaveType,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      reason: params.reason.trim().slice(0, 240),
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    this.staffLeaves.set(rec.id, rec);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'operations.leave_requested',
+      targetType: 'staffLeave',
+      targetId: rec.id,
+      summary: `${rec.staffName} requested ${rec.leaveType} leave (${rec.startDate} to ${rec.endDate}).`,
+    });
+    this.flush();
+    return rec;
+  }
+
+  decideStaffLeave(params: {
+    instituteId: string;
+    leaveId: string;
+    status: 'approved' | 'rejected';
+    actorUserId: string;
+    actorRole: string;
+  }): ErpStaffLeaveRecord {
+    const existing = this.staffLeaves.get(params.leaveId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Leave request not found in tenant.');
+    }
+    const updated: ErpStaffLeaveRecord = {
+      ...existing,
+      status: params.status,
+      reviewedBy: params.actorUserId,
+      reviewedAt: new Date().toISOString(),
+    };
+    this.staffLeaves.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: `operations.leave_${params.status}`,
+      targetType: 'staffLeave',
+      targetId: existing.id,
+      summary: `Marked leave request for ${existing.staffName} as ${params.status}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  listLibraryBooks(instituteId: string): ErpLibraryBookRecord[] {
+    return Array.from(this.libraryBooks.values())
+      .filter((b) => b.instituteId === instituteId)
+      .sort((a, b) => a.title.localeCompare(b.title));
+  }
+
+  listLibraryLoans(instituteId: string): ErpLibraryLoanRecord[] {
+    return Array.from(this.libraryLoans.values())
+      .filter((l) => l.instituteId === instituteId)
+      .sort((a, b) => b.issuedDate.localeCompare(a.issuedDate));
+  }
+
+  createLibraryBook(params: {
+    instituteId: string;
+    isbn: string;
+    title: string;
+    author: string;
+    category: string;
+    totalCopies: number;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpLibraryBookRecord {
+    const copies = Math.trunc(Number(params.totalCopies));
+    if (!Number.isFinite(copies) || copies < 1 || copies > 500) {
+      throw new Error('Total copies must be between 1 and 500.');
+    }
+    const book: ErpLibraryBookRecord = {
+      id: `bk-${randomUUID()}`,
+      instituteId: params.instituteId,
+      isbn: params.isbn.trim().slice(0, 40) || `ISBN-${randomUUID().slice(0, 6)}`,
+      title: params.title.trim().slice(0, 180),
+      author: params.author.trim().slice(0, 120),
+      category: params.category.trim().slice(0, 60) || 'Reference',
+      totalCopies: copies,
+      availableCopies: copies,
+    };
+    this.libraryBooks.set(book.id, book);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'operations.library_book_added',
+      targetType: 'libraryBook',
+      targetId: book.id,
+      summary: `Added library title "${book.title}" (${copies} copies).`,
+    });
+    this.flush();
+    return book;
+  }
+
+  issueLibraryBook(params: {
+    instituteId: string;
+    bookId: string;
+    studentId: string;
+    dueDate: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { book: ErpLibraryBookRecord; loan: ErpLibraryLoanRecord } {
+    const book = this.libraryBooks.get(params.bookId);
+    if (!book || book.instituteId !== params.instituteId) {
+      throw new Error('Book not found in tenant.');
+    }
+    if (book.availableCopies <= 0) {
+      const err = new Error(`No available copies remaining for "${book.title}".`) as Error & {
+        statusCode?: number;
+        code?: string;
+      };
+      err.statusCode = 409;
+      err.code = 'NO_COPIES_AVAILABLE';
+      throw err;
+    }
+    const stu = this.erpStudents.get(params.studentId);
+    if (!stu || stu.instituteId !== params.instituteId) {
+      throw new Error('Borrower student not found in tenant.');
+    }
+    const updatedBook: ErpLibraryBookRecord = { ...book, availableCopies: book.availableCopies - 1 };
+    this.libraryBooks.set(book.id, updatedBook);
+    const loan: ErpLibraryLoanRecord = {
+      id: `ln-${randomUUID()}`,
+      instituteId: params.instituteId,
+      bookId: book.id,
+      bookTitle: book.title,
+      borrowerStudentId: stu.id,
+      borrowerName: stu.studentName,
+      issuedDate: indiaDate(),
+      dueDate: params.dueDate,
+      status: 'issued',
+    };
+    this.libraryLoans.set(loan.id, loan);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'operations.library_issued',
+      targetType: 'libraryLoan',
+      targetId: loan.id,
+      summary: `Issued "${book.title}" to ${stu.studentName} (${stu.admissionNo}), due ${params.dueDate}.`,
+    });
+    this.flush();
+    return { book: updatedBook, loan };
+  }
+
+  returnLibraryBook(params: {
+    instituteId: string;
+    loanId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { book: ErpLibraryBookRecord; loan: ErpLibraryLoanRecord } {
+    const loan = this.libraryLoans.get(params.loanId);
+    if (!loan || loan.instituteId !== params.instituteId) {
+      throw new Error('Loan record not found in tenant.');
+    }
+    if (loan.status === 'returned') {
+      throw new Error('Book copy has already been returned.');
+    }
+    const book = this.libraryBooks.get(loan.bookId);
+    if (!book || book.instituteId !== params.instituteId) {
+      throw new Error('Book catalog record missing.');
+    }
+    const updatedBook: ErpLibraryBookRecord = {
+      ...book,
+      availableCopies: Math.min(book.totalCopies, book.availableCopies + 1),
+    };
+    this.libraryBooks.set(book.id, updatedBook);
+    const updatedLoan: ErpLibraryLoanRecord = {
+      ...loan,
+      returnedDate: indiaDate(),
+      status: 'returned',
+    };
+    this.libraryLoans.set(loan.id, updatedLoan);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'operations.library_returned',
+      targetType: 'libraryLoan',
+      targetId: loan.id,
+      summary: `Returned "${book.title}" from ${loan.borrowerName}.`,
+    });
+    this.flush();
+    return { book: updatedBook, loan: updatedLoan };
+  }
+
+  listTransportRoutes(instituteId: string): ErpTransportRouteRecord[] {
+    return Array.from(this.transportRoutes.values()).filter((r) => r.instituteId === instituteId);
+  }
+
+  listTransportAllocations(instituteId: string): ErpTransportAllocationRecord[] {
+    return Array.from(this.transportAllocations.values()).filter((a) => a.instituteId === instituteId);
+  }
+
+  createTransportRoute(params: {
+    instituteId: string;
+    routeCode: string;
+    routeName: string;
+    vehicleNo: string;
+    driverName: string;
+    driverPhone: string;
+    capacity: number;
+    monthlyFeeInr: number;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpTransportRouteRecord {
+    const cap = Math.trunc(Number(params.capacity));
+    if (!Number.isFinite(cap) || cap < 1 || cap > 200) throw new Error('Route capacity must be 1–200.');
+    if (!Number.isFinite(params.monthlyFeeInr) || params.monthlyFeeInr < 0 || params.monthlyFeeInr > 1_000_000) {
+      throw new Error('Monthly transport fee must be a valid non-negative INR amount.');
+    }
+    const route: ErpTransportRouteRecord = {
+      id: `rt-${randomUUID()}`,
+      instituteId: params.instituteId,
+      routeCode: params.routeCode.trim().toUpperCase().slice(0, 40),
+      routeName: params.routeName.trim().slice(0, 140),
+      vehicleNo: params.vehicleNo.trim().toUpperCase().slice(0, 40),
+      driverName: params.driverName.trim().slice(0, 120),
+      driverPhone: params.driverPhone.trim().slice(0, 24),
+      capacity: cap,
+      monthlyFeeInr: params.monthlyFeeInr,
+    };
+    this.transportRoutes.set(route.id, route);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'operations.transport_route_created',
+      targetType: 'transportRoute',
+      targetId: route.id,
+      summary: `Added route ${route.routeCode} "${route.routeName}" (Vehicle ${route.vehicleNo}, ${cap} seats).`,
+    });
+    this.flush();
+    return route;
+  }
+
+  allocateTransportStudent(params: {
+    instituteId: string;
+    routeId: string;
+    studentId: string;
+    stopName: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpTransportAllocationRecord {
+    const route = this.transportRoutes.get(params.routeId);
+    if (!route || route.instituteId !== params.instituteId) {
+      throw new Error('Transport route not found in tenant.');
+    }
+    const stu = this.erpStudents.get(params.studentId);
+    if (!stu || stu.instituteId !== params.instituteId) {
+      throw new Error('Student not found in tenant.');
+    }
+    const activeAllocs = this.listTransportAllocations(params.instituteId).filter((a) => a.status === 'active');
+    if (activeAllocs.some((a) => a.studentId === stu.id)) {
+      const err = new Error(`${stu.studentName} already has an active transport allocation.`) as Error & {
+        statusCode?: number;
+        code?: string;
+      };
+      err.statusCode = 409;
+      err.code = 'ALREADY_ALLOCATED';
+      throw err;
+    }
+    const onRoute = activeAllocs.filter((a) => a.routeId === route.id).length;
+    if (onRoute >= route.capacity) {
+      const err = new Error(`Route ${route.routeCode} is at full capacity (${route.capacity} seats).`) as Error & {
+        statusCode?: number;
+        code?: string;
+      };
+      err.statusCode = 409;
+      err.code = 'ROUTE_FULL';
+      throw err;
+    }
+
+    const alloc: ErpTransportAllocationRecord = {
+      id: `tra-${randomUUID()}`,
+      instituteId: params.instituteId,
+      routeId: route.id,
+      routeCode: route.routeCode,
+      routeName: route.routeName,
+      studentId: stu.id,
+      studentName: stu.studentName,
+      stopName: params.stopName.trim().slice(0, 120) || 'Main Stop',
+      status: 'active',
+      assignedAt: new Date().toISOString(),
+    };
+    this.transportAllocations.set(alloc.id, alloc);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'operations.transport_allocated',
+      targetType: 'transportAllocation',
+      targetId: alloc.id,
+      summary: `Allocated ${stu.studentName} to route ${route.routeCode} (${alloc.stopName}).`,
+    });
+    this.flush();
+    return alloc;
+  }
+
+  endTransportAllocation(params: {
+    instituteId: string;
+    allocationId: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpTransportAllocationRecord {
+    const existing = this.transportAllocations.get(params.allocationId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Transport allocation not found in tenant.');
+    }
+    const updated: ErpTransportAllocationRecord = { ...existing, status: 'ended' };
+    this.transportAllocations.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'operations.transport_ended',
+      targetType: 'transportAllocation',
+      targetId: existing.id,
+      summary: `Ended transport allocation for ${existing.studentName} on route ${existing.routeCode}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  // --- OS-08 Bulk Session Promotion ---
+  bulkPromoteStudents(params: {
+    instituteId: string;
+    studentIds: string[];
+    targetClassBatchId: string;
+    targetSessionLabel: string;
+    reason?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): { promotedCount: number; skippedCount: number; students: ErpStudentRecord[] } {
+    const targetCls = this.classesBatches.get(params.targetClassBatchId);
+    if (!targetCls || targetCls.instituteId !== params.instituteId) {
+      throw new Error('Target class or batch not found in tenant.');
+    }
+    const targetSession = params.targetSessionLabel.trim().slice(0, 40) || targetCls.sessionLabel;
+    if (!targetSession) {
+      throw new Error('Target academic session label is required.');
+    }
+    const uniqueIds = Array.from(new Set(params.studentIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new Error('Select at least one student to promote.');
+    }
+
+    const candidates: ErpStudentRecord[] = [];
+    let skippedCount = 0;
+    for (const sid of uniqueIds) {
+      const stu = this.erpStudents.get(sid);
+      if (!stu || stu.instituteId !== params.instituteId) {
+        skippedCount += 1;
+        continue;
+      }
+      if (stu.status !== 'active' && stu.status !== 'promoted') {
+        skippedCount += 1;
+        continue;
+      }
+      if (stu.classBatchId === targetCls.id && stu.sessionLabel === targetSession) {
+        skippedCount += 1;
+        continue;
+      }
+      candidates.push(stu);
+    }
+
+    const currentlyEnrolledInTarget = Array.from(this.erpStudents.values()).filter(
+      (s) =>
+        s.instituteId === params.instituteId &&
+        s.classBatchId === targetCls.id &&
+        (s.status === 'active' || s.status === 'promoted'),
+    ).length;
+
+    if (currentlyEnrolledInTarget + candidates.length > targetCls.capacity) {
+      const err = new Error(
+        `Capacity exceeded for "${targetCls.name}" (${currentlyEnrolledInTarget}/${targetCls.capacity} occupied, attempted +${candidates.length}).`,
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 409;
+      err.code = 'CAPACITY_EXCEEDED';
+      throw err;
+    }
+
+    const now = new Date().toISOString();
+    const updatedList: ErpStudentRecord[] = [];
+    for (const stu of candidates) {
+      const next: ErpStudentRecord = {
+        ...stu,
+        classBatchId: targetCls.id,
+        classBatchName: targetCls.name,
+        sessionLabel: targetSession,
+        status: 'promoted',
+        updatedAt: now,
+      };
+      this.erpStudents.set(stu.id, next);
+      updatedList.push(next);
+    }
+
+    if (updatedList.length > 0) {
+      this.logAudit({
+        instituteId: params.instituteId,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        action: 'sis.bulk_students_promoted',
+        targetType: 'studentBatch',
+        targetId: targetCls.id,
+        summary: `Promoted ${updatedList.length} student(s) into "${targetCls.name}" (session ${targetSession})${params.reason ? `: ${params.reason.slice(0, 100)}` : ''}.`,
+      });
+      this.flush();
+    }
+
+    return {
+      promotedCount: updatedList.length,
+      skippedCount,
+      students: updatedList,
+    };
+  }
+
+  // --- OS-11 Academic Calendar & Holiday Guard ---
+  listAcademicEvents(instituteId: string, sessionLabel?: string): ErpAcademicEventRecord[] {
+    return Array.from(this.academicEvents.values())
+      .filter((e) => e.instituteId === instituteId && (!sessionLabel || e.sessionLabel === sessionLabel))
+      .sort((a, b) => a.eventDate.localeCompare(b.eventDate));
+  }
+
+  createAcademicEvent(params: {
+    instituteId: string;
+    branchId?: string;
+    sessionLabel: string;
+    title: string;
+    eventType: AcademicEventType;
+    eventDate: string;
+    endDate?: string;
+    affectsAttendance?: boolean;
+    description?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpAcademicEventRecord {
+    const cleanTitle = params.title.trim().slice(0, 160);
+    if (cleanTitle.length < 2) {
+      throw new Error('Event title must be at least 2 characters.');
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(params.eventDate)) {
+      throw new Error('Event date must be YYYY-MM-DD.');
+    }
+    const endDate = params.endDate && /^\d{4}-\d{2}-\d{2}$/.test(params.endDate) ? params.endDate : params.eventDate;
+    if (endDate < params.eventDate) {
+      throw new Error('Event end date cannot precede event start date.');
+    }
+    const ev: ErpAcademicEventRecord = {
+      id: `evt-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: params.branchId,
+      sessionLabel: params.sessionLabel.trim().slice(0, 40) || '2026-27',
+      title: cleanTitle,
+      eventType: params.eventType,
+      eventDate: params.eventDate,
+      endDate,
+      affectsAttendance: params.affectsAttendance ?? params.eventType === 'Holiday',
+      description: (params.description || '').trim().slice(0, 300),
+      createdBy: params.actorUserId,
+      createdAt: new Date().toISOString(),
+    };
+    this.academicEvents.set(ev.id, ev);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'academics.calendar_event_created',
+      targetType: 'academicEvent',
+      targetId: ev.id,
+      summary: `Scheduled ${ev.eventType} "${ev.title}" (${ev.eventDate}${ev.endDate !== ev.eventDate ? ` to ${ev.endDate}` : ''}).`,
+    });
+    this.flush();
+    return ev;
+  }
+
+  // --- OS-10 Institutional Accounting Subledger & Period Locks (Integer Paise) ---
+  private assertPeriodUnlocked(instituteId: string, periodKey: string): void {
+    const lock = Array.from(this.accountingPeriodLocks.values()).find(
+      (l) => l.instituteId === instituteId && l.periodKey === periodKey,
+    );
+    if (lock) {
+      const err = new Error(
+        `Accounting period ${periodKey} is locked (locked by ${lock.lockedBy}). Retroactive entries are blocked.`,
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 409;
+      err.code = 'PERIOD_LOCKED';
+      throw err;
+    }
+  }
+
+  listAccountingPeriodLocks(instituteId: string): ErpAccountingPeriodLockRecord[] {
+    return Array.from(this.accountingPeriodLocks.values())
+      .filter((l) => l.instituteId === instituteId)
+      .sort((a, b) => b.periodKey.localeCompare(a.periodKey));
+  }
+
+  lockAccountingPeriod(params: {
+    instituteId: string;
+    periodKey: string;
+    note?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpAccountingPeriodLockRecord {
+    const periodKey = extractPeriodKey(params.periodKey);
+    const existing = Array.from(this.accountingPeriodLocks.values()).find(
+      (l) => l.instituteId === params.instituteId && l.periodKey === periodKey,
+    );
+    if (existing) return existing;
+
+    const lock: ErpAccountingPeriodLockRecord = {
+      id: `plk-${randomUUID()}`,
+      instituteId: params.instituteId,
+      periodKey,
+      lockedBy: params.actorUserId,
+      lockedAt: new Date().toISOString(),
+      note: (params.note || 'Monthly accounts frozen for internal reconciliation review').trim().slice(0, 240),
+    };
+    this.accountingPeriodLocks.set(lock.id, lock);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'accounting.period_locked',
+      targetType: 'accountingPeriod',
+      targetId: lock.id,
+      summary: `Locked accounting period ${periodKey}: ${lock.note}`,
+    });
+    this.flush();
+    return lock;
+  }
+
+  listExpenses(instituteId: string): ErpExpenseRecord[] {
+    return Array.from(this.expenses.values())
+      .filter((e) => e.instituteId === instituteId)
+      .sort((a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.createdAt.localeCompare(a.createdAt));
+  }
+
+  createExpense(params: {
+    instituteId: string;
+    branchId?: string;
+    sessionLabel: string;
+    expenseDate: string;
+    category: ExpenseCategory;
+    vendorName: string;
+    description?: string;
+    amountInr: number;
+    paymentMode: ExpensePaymentMode;
+    autoPost?: boolean;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpExpenseRecord {
+    const periodKey = extractPeriodKey(params.expenseDate);
+    this.assertPeriodUnlocked(params.instituteId, periodKey);
+
+    const vendorName = params.vendorName.trim().slice(0, 120);
+    if (vendorName.length < 2) {
+      throw new Error('Vendor or payee name is required.');
+    }
+    const amountPaise = inrToPaise(params.amountInr);
+    if (amountPaise <= 0) {
+      throw new Error('Expense voucher amount must exceed INR 0.');
+    }
+    const seq = this.listExpenses(params.instituteId).length + 1;
+    const now = new Date().toISOString();
+    const shouldPost = Boolean(params.autoPost);
+    const expense: ErpExpenseRecord = {
+      id: `exp-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: params.branchId,
+      sessionLabel: params.sessionLabel.trim().slice(0, 40) || '2026-27',
+      voucherNo: `VCH-${periodKey.replace('-', '')}-${String(seq).padStart(4, '0')}`,
+      expenseDate: params.expenseDate.slice(0, 10),
+      category: params.category,
+      vendorName,
+      description: (params.description || '').trim().slice(0, 240),
+      amountPaise,
+      paymentMode: params.paymentMode,
+      accountCode: params.category === 'Salaries & Stipends' ? '5010' : '5020',
+      status: shouldPost ? 'posted' : 'pending',
+      recordedBy: params.actorUserId,
+      approvedBy: shouldPost ? params.actorUserId : undefined,
+      createdAt: now,
+      approvedAt: shouldPost ? now : undefined,
+    };
+    this.expenses.set(expense.id, expense);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'accounting.expense_recorded',
+      targetType: 'expense',
+      targetId: expense.id,
+      summary: `Recorded expense voucher ${expense.voucherNo} (${expense.category}) for INR ${params.amountInr.toFixed(2)} [${expense.status}].`,
+    });
+    this.flush();
+    return expense;
+  }
+
+  decideExpense(params: {
+    instituteId: string;
+    expenseId: string;
+    status: 'approved' | 'posted' | 'rejected';
+    actorUserId: string;
+    actorRole: string;
+  }): ErpExpenseRecord {
+    const existing = this.expenses.get(params.expenseId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Expense voucher not found in tenant.');
+    }
+    const periodKey = extractPeriodKey(existing.expenseDate);
+    this.assertPeriodUnlocked(params.instituteId, periodKey);
+
+    const updated: ErpExpenseRecord = {
+      ...existing,
+      status: params.status,
+      approvedBy: params.actorUserId,
+      approvedAt: new Date().toISOString(),
+    };
+    this.expenses.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'accounting.expense_updated',
+      targetType: 'expense',
+      targetId: existing.id,
+      summary: `Updated voucher ${existing.voucherNo} status ${existing.status} -> ${updated.status}.`,
+    });
+    this.flush();
+    return updated;
+  }
+
+  getTrialBalance(instituteId: string, sessionLabel?: string): TrialBalanceReport {
+    return buildDoubleEntryTrialBalance({
+      feeAccounts: this.listFeeAccounts(instituteId),
+      expenses: this.listExpenses(instituteId),
+      payrollRuns: this.listPayrollRuns(instituteId),
+      sessionLabel,
+    });
+  }
+
+  // --- OS-10 Staff Payroll Engine (Integer Paise, Isolated RBAC/RLS) ---
+  listPayrollProfiles(instituteId: string): ErpPayrollProfileRecord[] {
+    return Array.from(this.payrollProfiles.values())
+      .filter((p) => p.instituteId === instituteId)
+      .sort((a, b) => a.staffName.localeCompare(b.staffName));
+  }
+
+  upsertPayrollProfile(params: {
+    instituteId: string;
+    branchId?: string;
+    staffName: string;
+    staffEmail: string;
+    designation: string;
+    department?: string;
+    bankAccountMasked?: string;
+    panMasked?: string;
+    basicInr: number;
+    hraInr?: number;
+    allowancesInr?: number;
+    pfDeductionInr?: number;
+    ptDeductionInr?: number;
+    tdsDeductionInr?: number;
+    active?: boolean;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpPayrollProfileRecord {
+    const staffEmail = params.staffEmail.trim().toLowerCase().slice(0, 200);
+    const staffName = params.staffName.trim().slice(0, 120);
+    if (!staffEmail.includes('@') || staffName.length < 2) {
+      throw new Error('Staff payroll profile requires a valid name and email.');
+    }
+    const existing = Array.from(this.payrollProfiles.values()).find(
+      (p) => p.instituteId === params.instituteId && p.staffEmail === staffEmail,
+    );
+    const prof: ErpPayrollProfileRecord = {
+      id: existing?.id ?? `payp-${randomUUID()}`,
+      instituteId: params.instituteId,
+      branchId: params.branchId ?? existing?.branchId,
+      staffName,
+      staffEmail,
+      designation: params.designation.trim().slice(0, 80) || 'Faculty',
+      department: (params.department || 'Academics').trim().slice(0, 64),
+      bankAccountMasked: (params.bankAccountMasked || '').trim().slice(0, 32),
+      panMasked: (params.panMasked || '').trim().toUpperCase().slice(0, 16),
+      basicPaise: inrToPaise(params.basicInr),
+      hraPaise: inrToPaise(params.hraInr ?? 0),
+      allowancesPaise: inrToPaise(params.allowancesInr ?? 0),
+      pfDeductionPaise: inrToPaise(params.pfDeductionInr ?? 0),
+      ptDeductionPaise: inrToPaise(params.ptDeductionInr ?? 0),
+      tdsDeductionPaise: inrToPaise(params.tdsDeductionInr ?? 0),
+      active: params.active ?? true,
+      updatedAt: new Date().toISOString(),
+    };
+    this.payrollProfiles.set(prof.id, prof);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'payroll.profile_upserted',
+      targetType: 'payrollProfile',
+      targetId: prof.id,
+      summary: `Saved salary structure for ${prof.staffName} (${prof.designation}).`,
+    });
+    this.flush();
+    return prof;
+  }
+
+  listPayrollRuns(instituteId: string): ErpPayrollRunRecord[] {
+    return Array.from(this.payrollRuns.values())
+      .filter((r) => r.instituteId === instituteId)
+      .sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+  }
+
+  generatePayrollRun(params: {
+    instituteId: string;
+    monthKey: string;
+    sessionLabel: string;
+    unpaidLeaveDaysByEmail?: Record<string, number>;
+    note?: string;
+    actorUserId: string;
+    actorRole: string;
+  }): ErpPayrollRunRecord {
+    const monthKey = extractPeriodKey(params.monthKey);
+    this.assertPeriodUnlocked(params.instituteId, monthKey);
+
+    const existing = Array.from(this.payrollRuns.values()).find(
+      (r) => r.instituteId === params.instituteId && r.monthKey === monthKey,
+    );
+    if (existing && existing.status !== 'draft') {
+      const err = new Error(
+        `Payroll run for ${monthKey} is already ${existing.status}. Locked payroll runs are immutable.`,
+      ) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 409;
+      err.code = 'PAYROLL_RUN_LOCKED';
+      throw err;
+    }
+
+    const activeProfiles = this.listPayrollProfiles(params.instituteId).filter((p) => p.active);
+    if (activeProfiles.length === 0) {
+      throw new Error('Create at least one active staff payroll profile before generating a monthly payroll run.');
+    }
+
+    const runId = existing?.id ?? `prun-${randomUUID()}`;
+    const items: ErpPayrollItemRecord[] = activeProfiles.map((prof) => {
+      const unpaidDays = params.unpaidLeaveDaysByEmail?.[prof.staffEmail] ?? 0;
+      const calc = computePayrollItemAmounts({ profile: prof, unpaidLeaveDays: unpaidDays });
+      return {
+        id: `pitem-${randomUUID()}`,
+        instituteId: params.instituteId,
+        runId,
+        profileId: prof.id,
+        staffName: prof.staffName,
+        designation: prof.designation,
+        basicPaise: calc.basicPaise,
+        hraPaise: calc.hraPaise,
+        allowancesPaise: calc.allowancesPaise,
+        grossPaise: calc.grossPaise,
+        pfDeductionPaise: calc.pfDeductionPaise,
+        ptDeductionPaise: calc.ptDeductionPaise,
+        tdsDeductionPaise: calc.tdsDeductionPaise,
+        leaveDeductionPaise: calc.leaveDeductionPaise,
+        netPayPaise: calc.netPayPaise,
+        payoutStatus: 'pending',
+      };
+    });
+
+    const totalGrossPaise = items.reduce((s, it) => s + it.grossPaise, 0);
+    const totalNetPaise = items.reduce((s, it) => s + it.netPayPaise, 0);
+    const totalDeductionsPaise = totalGrossPaise - totalNetPaise;
+
+    const run: ErpPayrollRunRecord = {
+      id: runId,
+      instituteId: params.instituteId,
+      monthKey,
+      sessionLabel: params.sessionLabel.trim().slice(0, 40) || '2026-27',
+      status: 'draft',
+      staffCount: items.length,
+      totalGrossPaise,
+      totalDeductionsPaise,
+      totalNetPaise,
+      generatedBy: params.actorUserId,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      note: (params.note || 'Monthly staff payroll draft — verify attendance/leaves before locking').trim().slice(0, 240),
+      items,
+    };
+    this.payrollRuns.set(run.id, run);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'payroll.run_generated',
+      targetType: 'payrollRun',
+      targetId: run.id,
+      summary: `Generated payroll draft for ${run.monthKey} (${run.staffCount} staff).`,
+    });
+    this.flush();
+    return run;
+  }
+
+  transitionPayrollRunStatus(params: {
+    instituteId: string;
+    runId: string;
+    nextStatus: 'locked' | 'paid_recorded';
+    actorUserId: string;
+    actorRole: string;
+  }): ErpPayrollRunRecord {
+    const existing = this.payrollRuns.get(params.runId);
+    if (!existing || existing.instituteId !== params.instituteId) {
+      throw new Error('Payroll run not found in tenant.');
+    }
+    this.assertPeriodUnlocked(params.instituteId, existing.monthKey);
+
+    if (existing.status === 'paid_recorded') {
+      const err = new Error('Paid payroll run is immutable.') as Error & { statusCode?: number; code?: string };
+      err.statusCode = 409;
+      err.code = 'PAYROLL_IMMUTABLE';
+      throw err;
+    }
+    if (params.nextStatus === 'locked' && existing.status !== 'draft') {
+      throw new Error('Only draft payroll runs can be locked.');
+    }
+    if (params.nextStatus === 'paid_recorded' && existing.status !== 'locked') {
+      throw new Error('Lock payroll run before recording payout.');
+    }
+
+    const updated: ErpPayrollRunRecord = {
+      ...existing,
+      status: params.nextStatus,
+      lockedBy: params.nextStatus === 'locked' ? params.actorUserId : existing.lockedBy,
+      lockedAt: params.nextStatus === 'locked' ? new Date().toISOString() : existing.lockedAt,
+      items:
+        params.nextStatus === 'paid_recorded'
+          ? existing.items.map((it) => ({ ...it, payoutStatus: 'paid_recorded' }))
+          : existing.items,
+    };
+    this.payrollRuns.set(existing.id, updated);
+    this.logAudit({
+      instituteId: params.instituteId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: params.nextStatus === 'locked' ? 'payroll.run_locked' : 'payroll.run_paid_recorded',
+      targetType: 'payrollRun',
+      targetId: existing.id,
+      summary: `Payroll run ${existing.monthKey} transitioned ${existing.status} -> ${updated.status}.`,
+    });
+    this.flush();
+    return updated;
   }
 
   private logAudit(entry: Omit<AuditLogEntry, 'id' | 'createdAt'>) {

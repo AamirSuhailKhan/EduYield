@@ -471,7 +471,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
     <div className="ey-view studio-auditimport space-y-6">
       <div className="ey-page-heading">
         <p className="text-xs text-slate-500">
-          48-Hour Free Leakage Audit · Column Mapper &amp; Rollback · {instituteName}
+          Bring your institute records into EduYield · {instituteName}
         </p>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900 mt-0.5">
           Import records
@@ -479,7 +479,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
       </div>
 
       <nav className="studio-mode-tabs" aria-label="Import and readiness"><button type="button" aria-pressed={importPanel==='records'} onClick={()=>setImportPanel('records')}>Import records</button><button type="button" aria-pressed={importPanel==='readiness'} onClick={()=>setImportPanel('readiness')}>Launch checklist</button></nav>
-      <div hidden={importPanel!=='records'} className="ey-import-steps" aria-label="Import workflow"><div><span>1</span><div><strong>Prepare</strong><small>Choose your record type.</small></div></div><div><span>2</span><div><strong>Map columns</strong><small>Match fields and check the data.</small></div></div><div><span>3</span><div><strong>Review</strong><small>Inspect the audit before importing.</small></div></div></div>
+      <div hidden={importPanel!=='records'} className="nx-import-progress" aria-label="Import workflow"><div aria-current={!auditResult?'step':undefined}><span>01</span><strong>Prepare &amp; map</strong><small>Choose records and verify columns.</small></div><div aria-current={auditResult?'step':undefined}><span>02</span><strong>Review &amp; confirm</strong><small>Check errors before committing.</small></div></div>
       {/* Onboarding Progress + Live API Health */}
       <div hidden={importPanel!=='readiness'} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -517,11 +517,12 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
       <div className="grid grid-cols-1 gap-6 items-start">
         {/* Left: CSV Upload, Column Mapper & Dedupe Engine */}
         <div hidden={importPanel!=='records'} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div hidden={Boolean(auditResult)} className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <FileSpreadsheet className="w-5 h-5 text-[#0F4C3A]" />
               <div>
-                <h2 className="text-base font-semibold text-slate-900">CSV Import &amp; Leakage Estimator</h2>
+                <h2 className="text-base font-semibold text-slate-900">Upload and map your records</h2>
                 <p className="text-xs text-slate-500">Upload a CSV file or paste ERP export, map columns, and check duplicates.</p>
               </div>
             </div>
@@ -618,7 +619,7 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-[#0F4C3A] rounded-lg hover:bg-[#0B3B2D] transition-colors"
             >
               <Upload className="w-4 h-4" />
-              Apply Mapping &amp; Run Audit
+              Review records
             </button>
             <button
               type="button"
@@ -650,12 +651,14 @@ export const AuditImportView: React.FC<AuditImportViewProps> = ({
               }}
               className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
             >
-              Load 3-Bad-Row Sample
+              Try sample validation errors
             </button>
           </div>
 
+          </div>
           {auditResult && (
             <div className="bg-[#F8F9FB] border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="nx-import-review-head"><div><h2>Review your import</h2><p>Check duplicates, validation errors and the number of new records.</p></div><button type="button" className="nx-outline" onClick={()=>{setAuditResult(null);setInspection(null);setRowEdits({});}}>Back to mapping</button></div>
               <div className="grid grid-cols-3 gap-3 text-center">
                 <div className="bg-white border border-slate-200 rounded-lg p-3">
                   <div className="text-xs text-slate-500">Unique New Rows</div>

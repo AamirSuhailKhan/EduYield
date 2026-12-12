@@ -198,7 +198,13 @@ async function main() {
     executor,
     instanceKey: 'fullstack-e2e',
   });
-  const migrationFiles = ['001_initial_schema.sql', '002_remediation_tables.sql', '003_durable_ops_and_epics.sql']
+  const migrationFiles = [
+    '001_initial_schema.sql',
+    '002_remediation_tables.sql',
+    '003_durable_ops_and_epics.sql',
+    '004_erp_os_modules.sql',
+    '005_accounting_hr_calendar.sql',
+  ]
     .map((file) => ({
       version: file,
       sql: fs.readFileSync(path.resolve('docs', 'migrations', file), 'utf8'),
@@ -248,6 +254,9 @@ async function main() {
     authEmulatorOrigin: authBaseUrl,
     enableAi: false,
     enablePaymentWebhooks: false,
+    readinessCheck: async () => {
+      await executor.query('SELECT 1');
+    },
   });
 
   app.use(express.static(tmpDist));
@@ -264,6 +273,8 @@ async function main() {
     const s = app.listen(port, '127.0.0.1', () => resolve(s));
   });
   const baseUrl = `http://127.0.0.1:${port}`;
+  const readyRes = await fetch(`${baseUrl}/api/ready`);
+  assert.equal(readyRes.status, 200, 'Expected /api/ready to return 200 with healthy PostgreSQL connection');
 
   const chromeProc = spawn(chromePath, [
     '--headless=new',
@@ -342,7 +353,7 @@ async function main() {
     // 3. Navigate to Landing Page -> Register Staff User via Chrome AuthModal -> Firebase Auth Emulator
     const founderEmail = `founder-${Date.now()}@nalanda-e2e.edu.in`;
     await cdp.send('Page.navigate', { url: `${baseUrl}/` }, sessionId);
-    await waitBodyText('Explore the workspace');
+    await waitBodyText('Explore workspace');
 
     await cdp.evaluate(sessionId, `
       const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Sign in');
@@ -428,11 +439,11 @@ async function main() {
       `);
     };
 
-    // 5. Verify Governance shows PostgreSQL Backend Live & Fail-Closed Production Safety Gates
+    // 5. Verify Governance shows Fail-Closed Production Safety Gates (access tab first) & PostgreSQL Backend Live (health tab)
     await switchTab('Settings');
-    await waitBodyText('PostgreSQL Database (Transactional CAS)');
-    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-access"]')?.click();`);
     await waitBodyText('Production Safety Gates & External Blocker Status (Fail-Closed)');
+    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-health"]')?.click();`);
+    await waitBodyText('PostgreSQL Database (Transactional CAS)');
     await shot(sessionId, '02_fullstack_governance_postgres');
 
     // 6. Admissions Desk: Add Lead -> Verify HTTP 409 Duplicate Phone Guard -> Log Timeline Note
@@ -561,6 +572,149 @@ async function main() {
     `);
     await waitBodyText('Persisted per-tenant checklist (server revision v1)');
 
+    // 9B. Students SIS + Class Creation + Calendar + Attendance + Finance Expense + HR Payroll in PostgreSQL
+    await switchTab('Students');
+    await waitBodyText('Student Directory');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        setter.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Classes & Sections'))?.click();
+      await new Promise(r => setTimeout(r, 120));
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Add Class'))?.click();
+      await new Promise(r => setTimeout(r, 120));
+      const dlg = document.querySelector('[role="dialog"]');
+      setNative(dlg.querySelector('input[placeholder*="Class"]'), 'Class 10-A');
+      dlg.querySelector('button[type="submit"]')?.click();
+    `);
+    await waitBodyText('Class 10-A');
+
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        setter.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Student Directory'))?.click();
+      await new Promise(r => setTimeout(r, 120));
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Enroll Student'))?.click();
+      await new Promise(r => setTimeout(r, 120));
+      const dlg = document.querySelector('[role="dialog"]');
+      setNative(dlg.querySelector('input[placeholder="Student full name"]'), 'Aarav Postgres Student');
+      setNative(dlg.querySelector('input[placeholder="Parent / Guardian name"]'), 'Meera Postgres');
+      setNative(dlg.querySelector('input[placeholder*="mobile"]'), '9876501234');
+      const sel = dlg.querySelector('select');
+      if (sel?.options?.[1]) setNative(sel, sel.options[1].value);
+      dlg.querySelector('button[type="submit"]')?.click();
+    `);
+    await waitBodyText('Aarav Postgres Student');
+
+    await switchTab('Academics');
+    await waitBodyText('Class Attendance Roster');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Calendar')?.click();
+      await new Promise(r => setTimeout(r, 120));
+      setNative(document.querySelector('input[placeholder="Event or Holiday title"]'), 'Republic Break E2E');
+      Array.from(document.querySelectorAll('button[type="submit"]')).find(b => b.textContent?.includes('Save Calendar Event'))?.click();
+    `);
+    await waitBodyText('Republic Break E2E');
+
+    await cdp.evaluate(sessionId, `
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim().toLowerCase() === 'attendance')?.click();
+    `);
+    await waitBodyText('Academic Holiday');
+    await cdp.evaluate(sessionId, `
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Mark All Present'))?.click();
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Submit Attendance'))?.click();
+    `);
+    await waitBodyText('Status: SUBMITTED');
+
+    await switchTab('Operations');
+    await waitBodyText('Leave Requests & Substitution Queue');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Finance & Accounting'))?.click();
+      await new Promise(r => setTimeout(r, 120));
+      setNative(document.querySelector('input[placeholder="Amount INR"]'), '4500');
+      setNative(document.querySelector('input[placeholder="Vendor / Payee"]'), 'MSEB E2E Utility');
+      Array.from(document.querySelectorAll('button[type="submit"]')).find(b => b.textContent?.includes('Save Expense Voucher'))?.click();
+    `);
+    await waitBodyText('MSEB E2E Utility');
+    await waitBodyText('Balanced Double-Entry (Dr = Cr)');
+
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('HR & Payroll'))?.click();
+      await new Promise(r => setTimeout(r, 120));
+      setNative(document.querySelector('input[placeholder="Staff full name"]'), 'Meera Joshi');
+      setNative(document.querySelector('input[placeholder="Staff institutional email"]'), 'meera@nalanda.test');
+      setNative(document.querySelector('input[placeholder*="Designation"]'), 'TGT Science');
+      Array.from(document.querySelectorAll('button[type="submit"]')).find(b => b.textContent?.includes('Save Salary Profile'))?.click();
+    `);
+    await waitBodyText('Meera Joshi');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      setNative(document.querySelector('input[aria-label="Payroll run month"]'), '2026-12');
+      Array.from(document.querySelectorAll('button[type="submit"]')).find(b => b.textContent?.includes('Generate Draft Run'))?.click();
+    `);
+    await waitBodyText('2026-12');
+
+    // 9C. Public Enquiry Page (/enquire/:id) -> Real PostgreSQL Lead Submission & Hard Reload Check
+    const nalandaId = store.exportSnapshot().institutes[0]?.id;
+    assert.ok(nalandaId, 'Expected Nalanda E2E School institute ID');
+    await cdp.send('Page.navigate', { url: `${baseUrl}/enquire/${encodeURIComponent(nalandaId)}` }, sessionId);
+    await waitBodyText('Nalanda E2E School');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        setter.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      setNative(document.getElementById('pub-stu-name'), 'Meghna Public Enquiry');
+      setNative(document.getElementById('pub-guard-name'), 'Prakash Public');
+      setNative(document.getElementById('pub-phone'), '+91 98200 66554');
+      const courseEl = document.getElementById('pub-course');
+      if (courseEl) {
+        if (courseEl.tagName === 'SELECT') {
+          const opt = Array.from(courseEl.options).find(o => o.value.includes('Class 10')) || courseEl.options[0];
+          if (opt) setNative(courseEl, opt.value);
+        } else {
+          setNative(courseEl, 'Class 10 CBSE');
+        }
+      }
+      document.querySelector('form button[type="submit"]')?.click();
+    `);
+    await waitBodyText('Enquiry Submitted');
+
     // 10. Trigger Durable Background Worker Sweep & Flush Postgres Snapshot + Option B Tables
     const processedByWorker = await jobWorker.tick();
     await pgBridge.flushPending();
@@ -572,6 +726,7 @@ async function main() {
     await waitBodyText('Nalanda E2E School', 10000);
     await switchTab('Admissions');
     await waitBodyText('Aarav Postgres Lead');
+    await waitBodyText('Meghna Public Enquiry');
     await switchTab('Fees');
     await waitBodyText('₹45,000');
     await switchTab('Automation');
@@ -584,12 +739,347 @@ async function main() {
     await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('.studio-mode-tabs button')).find(b=>b.textContent?.includes('Launch checklist'))?.click();`);
     await waitBodyText('Persisted per-tenant checklist (server revision v1)');
     await switchTab('Settings');
-    await waitBodyText('PostgreSQL Database (Transactional CAS)');
-    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-access"]')?.click();`);
     await waitBodyText('Recent Server Audit Events');
     await waitBodyText('lead.created');
+    await cdp.evaluate(sessionId, `document.querySelector('button[aria-controls="ey-panel-health"]')?.click();`);
+    await waitBodyText('PostgreSQL Database (Transactional CAS)');
+    await switchTab('Students');
+    await waitBodyText('Aarav Postgres Student');
+    await switchTab('Academics');
+    await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Calendar')?.click();`);
+    await waitBodyText('Republic Break E2E');
+    await switchTab('Operations');
+    await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Finance & Accounting'))?.click();`);
+    await waitBodyText('MSEB E2E Utility');
+    await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('HR & Payroll'))?.click();`);
+    await waitBodyText('Meera Joshi');
 
-    // 11. Direct PostgreSQL SQL Audit Query Verification (Option A CAS + Option B Normalized Tables)
+    // 10b. Deep Fee Concession + Refund & Academics Exam Draft -> Marks Entry -> Publish -> Family Portal visibility
+    await switchTab('Fees');
+    await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Full ledger'))?.click();`);
+    await cdp.evaluate(sessionId, `
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && !document.querySelector('button[aria-label^="Approve concession for"]')) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      const btn = document.querySelector('button[aria-label^="Approve concession for"]');
+      if (!btn) throw new Error('Approve concession button missing on Fee Full ledger');
+      btn.click();
+      while (Date.now() < deadline && !document.querySelector('[role="dialog"][aria-label="Approve fee concession"]')) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!document.querySelector('[role="dialog"][aria-label="Approve fee concession"]')) {
+        throw new Error('Approve fee concession dialog did not open');
+      }
+    `);
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const dlg = document.querySelector('[role="dialog"][aria-label="Approve fee concession"]');
+      setNative(document.getElementById('conc-amount'), '1500');
+      setNative(document.getElementById('conc-reason'), 'Merit scholarship waiver E2E');
+      const appr = document.getElementById('conc-approver');
+      if (appr) setNative(appr, 'Principal E2E');
+      const submitBtn = Array.from(dlg.querySelectorAll('button')).find(b => b.type === 'submit' || b.textContent?.includes('Apply'));
+      submitBtn?.click();
+    `);
+    await cdp.evaluate(sessionId, `
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && document.querySelector('[role="dialog"][aria-label="Approve fee concession"]')) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (document.querySelector('[role="dialog"][aria-label="Approve fee concession"]')) throw new Error('Concession modal did not close');
+    `);
+
+    await cdp.evaluate(sessionId, `
+      const deadline = Date.now() + 8000;
+      const btn = document.querySelector('button[aria-label^="Approve refund for"]');
+      if (!btn) throw new Error('Approve refund button missing on paid fee account');
+      btn.click();
+      while (Date.now() < deadline && !document.querySelector('[role="dialog"][aria-label="Record approved refund"]')) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (!document.querySelector('[role="dialog"][aria-label="Record approved refund"]')) {
+        throw new Error('Record approved refund dialog did not open');
+      }
+    `);
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const dlg = document.querySelector('[role="dialog"][aria-label="Record approved refund"]');
+      const refAmtEl = document.getElementById('ref-amount');
+      const maxPaid = Number(refAmtEl.value) || 500;
+      setNative(refAmtEl, String(Math.min(500, maxPaid)));
+      setNative(document.getElementById('ref-reason'), 'Caution deposit adjustment E2E');
+      setNative(document.getElementById('ref-utr'), 'REF-E2E-2026');
+      dlg.querySelector('button[type="submit"]')?.click();
+    `);
+    await cdp.evaluate(sessionId, `
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && document.querySelector('[role="dialog"][aria-label="Record approved refund"]')) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      if (document.querySelector('[role="dialog"][aria-label="Record approved refund"]')) throw new Error('Refund modal did not close');
+    `);
+
+    await switchTab('Academics');
+    await cdp.evaluate(sessionId, `Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Exams & Reports'))?.click();`);
+    await waitBodyText('Create Assessment Term');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      setNative(document.querySelector('input[placeholder="e.g. Pre-Board Exam 1"]'), 'Unit Test 1 E2E');
+      setNative(document.querySelector('input[placeholder="Subject"]'), 'Physics');
+      setNative(document.querySelector('input[placeholder="Max marks"]'), '100');
+      setNative(document.querySelector('input[placeholder="Pass marks"]'), '35');
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Create Draft Exam'))?.click();
+    `);
+    await waitBodyText('Unit Test 1 E2E');
+    await cdp.evaluate(sessionId, `
+      const sel = document.querySelector('select[aria-label="Select exam term"]');
+      if (sel) {
+        const opt = Array.from(sel.options).find(o => o.textContent?.includes('Unit Test 1 E2E'));
+        if (opt && sel.value !== opt.value) {
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, opt.value);
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      await new Promise(r => setTimeout(r, 80));
+    `);
+    await waitBodyText('Save Draft Marks');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const markInput = document.querySelector('tbody input[type="number"]');
+      if (!markInput) throw new Error('Exam mark input missing for enrolled student');
+      setNative(markInput, '88');
+      await new Promise(r => setTimeout(r, 80));
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Save Draft Marks'))?.click();
+      const saveDeadline = Date.now() + 8000;
+      while (Date.now() < saveDeadline) {
+        if ((document.body.innerText || '').includes('Workspace action completed.') || (document.body.innerText || '').includes('Marks saved')) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      await new Promise(r => setTimeout(r, 250));
+    `);
+    await waitBodyText('Publish to Parents');
+    await cdp.evaluate(sessionId, `
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Publish to Parents'))?.click();
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const txt = document.body.innerText || '';
+        const hasPub = txt.toLowerCase().includes('published');
+        const stillHasBtn = Array.from(document.querySelectorAll('button')).some(b => b.getClientRects().length > 0 && b.textContent?.includes('Publish to Parents'));
+        if (hasPub && !stillHasBtn) return true;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      const alertTxt = document.querySelector('[role="alert"]')?.textContent || '';
+      const selOpt = document.querySelector('select[aria-label="Select exam term"]')?.selectedOptions?.[0]?.textContent || '';
+      throw new Error('Timed out waiting for exam to become PUBLISHED. alert=' + alertTxt + ' selOpt=' + selOpt + ' bodyTail=' + (document.body.innerText || '').slice(-600));
+    `);
+
+    await switchTab('Family portal');
+    await cdp.evaluate(sessionId, `
+      const sel = document.getElementById('parent-student-select');
+      if (sel) {
+        const opt = Array.from(sel.options).find(o => o.textContent?.includes('Aarav Postgres'));
+        if (opt) {
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, opt.value);
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      await new Promise(r => setTimeout(r, 200));
+      Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Academics & reports'))?.click();
+    `);
+    await waitBodyText('Unit Test 1 E2E');
+    await waitBodyText('88');
+
+    // 10c. Two-User Invite Link (?invite=) Onboarding & Teacher RBAC Chrome Proof
+    await switchTab('Settings');
+    await waitBodyText('Server Tenant RBAC');
+    const teacherEmail = `teacher-${Date.now()}@nalanda-e2e.edu.in`;
+    await cdp.evaluate(sessionId, `
+      window.__capturedInviteUrl = null;
+      try {
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText = async (txt) => { window.__capturedInviteUrl = txt; };
+        }
+      } catch {
+        // Fallback when clipboard property is read-only
+      }
+      if (!navigator.clipboard || navigator.clipboard.writeText.toString().indexOf('__capturedInviteUrl') === -1) {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (txt) => { window.__capturedInviteUrl = txt; } },
+        });
+      }
+      const panel = document.getElementById('ey-panel-access');
+      const form = panel.querySelector('form input[type="email"]')?.closest('form');
+      if (!form) throw new Error('Invite staff form missing');
+      const emailInput = form.querySelector('input[type="email"]');
+      const roleSelect = form.querySelector('select');
+      const setInp = (el, val) => {
+        const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      setInp(emailInput, ${JSON.stringify(teacherEmail)});
+      if (roleSelect) setInp(roleSelect, 'Teacher');
+      form.querySelector('button[type="submit"]')?.click();
+    `);
+    await waitBodyText(`Created invitation for ${teacherEmail} (Teacher)`);
+    const capturedInviteUrl = await cdp.evaluate(sessionId, `
+      const copyBtn = Array.from(document.querySelectorAll('#ey-panel-access button')).find(b => b.textContent?.includes('Copy Invite Link'));
+      if (!copyBtn) throw new Error('Copy Invite Link button missing');
+      copyBtn.click();
+      await new Promise(r => setTimeout(r, 80));
+      return window.__capturedInviteUrl;
+    `);
+    assert.ok(
+      typeof capturedInviteUrl === 'string' && capturedInviteUrl.includes('/workspace?invite='),
+      `Expected invite share URL with ?invite= token, got ${String(capturedInviteUrl)}`,
+    );
+
+    // Sign out Owner and onboard Teacher #2 directly via ?invite= URL in Chrome
+    await cdp.evaluate(sessionId, `
+      const outBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Sign Out'));
+      if (!outBtn) throw new Error('Sign Out button missing');
+      outBtn.click();
+    `);
+    await cdp.evaluate(sessionId, `
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && document.body.innerText.includes('Sign Out')) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+    `);
+
+    await cdp.send('Page.navigate', { url: capturedInviteUrl }, sessionId);
+    await cdp.evaluate(sessionId, `
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const signInBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Sign in');
+        if (signInBtn) { signInBtn.click(); return true; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      throw new Error('Timed out waiting for Sign in button on invite link');
+    `);
+    await waitBodyText('Email Sign-In');
+    await cdp.evaluate(sessionId, `
+      const setNative = (el, val) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, String(val));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const dlg = document.querySelector('[role="dialog"]');
+      Array.from(dlg.querySelectorAll('button')).find(b => b.textContent?.includes('Create / activate'))?.click();
+      await new Promise(r => setTimeout(r, 80));
+      setNative(dlg.querySelector('input[type="email"]'), ${JSON.stringify(teacherEmail)});
+      setNative(dlg.querySelector('input[type="password"]'), 'TeacherPass#2026');
+      dlg.querySelector('button[type="submit"]')?.click();
+    `);
+    await waitBodyText('Verify your email address');
+
+    const teacherOobRes = await fetch(`${authBaseUrl}/emulator/v1/projects/${projectId}/oobCodes`);
+    assert.equal(teacherOobRes.ok, true);
+    const teacherOobPayload = (await teacherOobRes.json()) as {
+      oobCodes?: Array<{ email: string; requestType: string; oobCode?: string }>;
+    };
+    const teacherVerify = teacherOobPayload.oobCodes?.find(
+      (c) => c.email === teacherEmail && c.requestType === 'VERIFY_EMAIL' && c.oobCode,
+    );
+    assert.ok(teacherVerify?.oobCode, 'Teacher email verification oobCode must exist');
+    const teacherVerifyApply = await fetch(
+      `${authBaseUrl}/identitytoolkit.googleapis.com/v1/accounts:update?key=demo-api-key`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oobCode: teacherVerify.oobCode }),
+      },
+    );
+    assert.equal(teacherVerifyApply.ok, true);
+
+    await cdp.evaluate(sessionId, `
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('verified my email'));
+      btn?.click();
+    `);
+    await waitBodyText('Join team', 10000);
+    await cdp.evaluate(sessionId, `
+      const tokInp = document.querySelector('input[placeholder*="invitation token"]');
+      if (!tokInp || String(tokInp.value || '').trim().length < 16) {
+        throw new Error('Expected ?invite= URL query to prefill token input, got: ' + String(tokInp?.value || ''));
+      }
+      const btn = Array.from(document.querySelectorAll('button')).find(
+        b => b.textContent?.trim() === 'Join team' || b.textContent?.trim() === 'Accept Invitation',
+      );
+      if (!btn || btn.disabled) throw new Error('Join team / Accept Invitation button missing or disabled');
+      btn.click();
+    `);
+    await waitBodyText('Nalanda E2E School', 10000);
+    await waitBodyText('Your access role');
+    const teacherUiCheck = await cdp.evaluate(sessionId, `
+      const roleText = (document.getElementById('role-switcher')?.textContent || document.getElementById('role-switcher')?.value || '').trim();
+      const navBtns = Array.from(document.querySelectorAll('nav button, aside button'))
+        .filter(b => b.getClientRects().length > 0)
+        .map(b => (b.textContent || '').trim());
+      const opsBtn = Array.from(document.querySelectorAll('nav button, aside button')).find(b => b.getClientRects().length > 0 && b.textContent?.includes('Operations'));
+      opsBtn?.click();
+      const opDeadline = Date.now() + 8000;
+      while (Date.now() < opDeadline) {
+        const txt = document.body.innerText || '';
+        if (!txt.includes('Loading workspace module') && txt.includes('Leave Requests')) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      const bodyTxt = document.body.innerText || '';
+      if (!bodyTxt.includes('Leave Requests')) throw new Error('OperationsView failed to mount for Teacher role');
+      return {
+        roleText,
+        navBtns,
+        hasAdmissionsNav: navBtns.some(t => t.includes('Admissions')),
+        hasFeesNav: navBtns.some(t => t.includes('Fees')),
+        hasFinanceTab: bodyTxt.includes('Finance & Accounting'),
+        hasPayrollTab: bodyTxt.includes('HR & Payroll'),
+      };
+    `);
+    assert.equal(teacherUiCheck.roleText, 'Teacher', `Expected #role-switcher to show Teacher, got ${JSON.stringify(teacherUiCheck)}`);
+    assert.equal(teacherUiCheck.hasAdmissionsNav, false, `Teacher must not see Admissions nav tab. Info=${JSON.stringify(teacherUiCheck)}`);
+    assert.equal(teacherUiCheck.hasFeesNav, false, `Teacher must not see Fees nav tab. Info=${JSON.stringify(teacherUiCheck)}`);
+    assert.equal(teacherUiCheck.hasFinanceTab, false, `Teacher must not see Finance & Accounting in Operations. Info=${JSON.stringify(teacherUiCheck)}`);
+    assert.equal(teacherUiCheck.hasPayrollTab, false, `Teacher must not see HR & Payroll in Operations. Info=${JSON.stringify(teacherUiCheck)}`);
+    await shot(sessionId, '07_fullstack_teacher_rbac');
+
+    const teacherSignInRes = await fetch(
+      `${authBaseUrl}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-api-key`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: teacherEmail, password: 'TeacherPass#2026', returnSecureToken: true }),
+      },
+    );
+    assert.equal(teacherSignInRes.ok, true, 'Teacher auth signInWithPassword must succeed');
+    const teacherAuthJson = (await teacherSignInRes.json()) as { idToken: string };
+    const createdSnapBeforeTeacher = await pgPersistence.loadWithVersionAsync();
+    const activeTenantIdForTeacher = createdSnapBeforeTeacher?.snapshot.institutes?.[0]?.id;
+    assert.ok(activeTenantIdForTeacher, 'Expected active tenant ID in PostgreSQL');
+    assert.ok((createdSnapBeforeTeacher?.snapshot.memberships?.length ?? 0) >= 2, 'Expected Owner + Teacher memberships persisted in PostgreSQL');
+    const teacherPayrollRes = await fetch(`${baseUrl}/api/tenants/${activeTenantIdForTeacher}/payroll`, {
+      headers: { Authorization: `Bearer ${teacherAuthJson.idToken}` },
+    });
+    assert.equal(teacherPayrollRes.status, 403, `Expected Teacher GET /payroll to return 403, got ${teacherPayrollRes.status}`);
+
+    // 11. Direct PostgreSQL SQL Audit Query Verification (Option A CAS + Option B 001..005 Normalized Tables)
     const snapCountRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM eduyield_state_snapshots');
     const tenantCountRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM tenants');
     const branchCountRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM branches');
@@ -599,6 +1089,14 @@ async function main() {
     const auditCountRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM audit_logs');
     const jobQueueCountRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM eduyield_job_queue');
     const rateLimitCountRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM rate_limit_counters');
+    const erpClassRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_classes_batches');
+    const erpStuRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_students');
+    const erpAttRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_attendance_sessions');
+    const erpEvtRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_academic_events');
+    const erpExpRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_expenses');
+    const erpPayProfRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_payroll_profiles');
+    const erpPayRunRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_payroll_runs');
+    const erpPayItemRes = await executor.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM erp_payroll_items');
     const persistedSnap = await pgPersistence.loadWithVersionAsync();
 
     const sqlCounts = {
@@ -614,6 +1112,14 @@ async function main() {
       workflowExecutionsRecorded: persistedSnap?.snapshot.workflowExecutions?.length ?? 0,
       durableJobs: Number(jobQueueCountRes.rows[0]?.cnt || 0),
       rateLimitCounters: Number(rateLimitCountRes.rows[0]?.cnt || 0),
+      erpClassesBatches: Number(erpClassRes.rows[0]?.cnt || 0),
+      erpStudents: Number(erpStuRes.rows[0]?.cnt || 0),
+      erpAttendanceSessions: Number(erpAttRes.rows[0]?.cnt || 0),
+      erpAcademicEvents: Number(erpEvtRes.rows[0]?.cnt || 0),
+      erpExpenses: Number(erpExpRes.rows[0]?.cnt || 0),
+      erpPayrollProfiles: Number(erpPayProfRes.rows[0]?.cnt || 0),
+      erpPayrollRuns: Number(erpPayRunRes.rows[0]?.cnt || 0),
+      erpPayrollItems: Number(erpPayItemRes.rows[0]?.cnt || 0),
     };
 
     assert.ok(sqlCounts.snapshots >= 1 && sqlCounts.snapshotVersion >= 1, 'Expected CAS snapshot version >= 1 in PostgreSQL');
@@ -627,6 +1133,14 @@ async function main() {
     assert.ok(sqlCounts.workflowExecutionsRecorded >= 1, 'Expected workflow execution record in PostgreSQL snapshot');
     assert.ok(sqlCounts.durableJobs >= 1 && processedByWorker >= 1, 'Expected durable job worker execution in eduyield_job_queue');
     assert.ok(sqlCounts.rateLimitCounters >= 1, 'Expected Postgres rate-limit counters from Chrome API calls');
+    assert.ok(sqlCounts.erpClassesBatches >= 1, 'Expected normalized erp_classes_batches row in PostgreSQL');
+    assert.ok(sqlCounts.erpStudents >= 1, 'Expected normalized erp_students row in PostgreSQL');
+    assert.ok(sqlCounts.erpAttendanceSessions >= 1, 'Expected normalized erp_attendance_sessions row in PostgreSQL');
+    assert.ok(sqlCounts.erpAcademicEvents >= 1, 'Expected normalized erp_academic_events row in PostgreSQL');
+    assert.ok(sqlCounts.erpExpenses >= 1, 'Expected normalized erp_expenses row in PostgreSQL');
+    assert.ok(sqlCounts.erpPayrollProfiles >= 1, 'Expected normalized erp_payroll_profiles row in PostgreSQL');
+    assert.ok(sqlCounts.erpPayrollRuns >= 1, 'Expected normalized erp_payroll_runs row in PostgreSQL');
+    assert.ok(sqlCounts.erpPayrollItems >= 1, 'Expected normalized erp_payroll_items row in PostgreSQL');
     assert.equal(consoleErrors.length, 0, `Unexpected console errors: ${consoleErrors.join('; ')}`);
     assert.equal(pageExceptions.length, 0, `Unexpected page exceptions: ${pageExceptions.join('; ')}`);
     assert.equal(unexpectedHttpErrors.length, 0, `Unexpected HTTP errors: ${JSON.stringify(unexpectedHttpErrors)}`);

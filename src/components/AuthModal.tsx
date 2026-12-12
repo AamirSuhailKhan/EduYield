@@ -201,7 +201,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
 
         {!cloudConfigured && (
           <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-            Live sign-in is not configured in this environment. You can still explore the workspace with sample records.
+            This environment is demo-only. You can explore fictional records without an account. <button type="button" className="nx-text-action" onClick={onClose}>Return to demo options</button>
           </div>
         )}
 

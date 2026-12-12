@@ -19,6 +19,7 @@ import { buildMonthlyImpactReport, formatMonthlyImpactReportMarkdown } from '../
 import type { PaymentReceipt } from '../lib/firestoreStore';
 
 interface OverviewViewProps {
+  reportsOnly?: boolean;
   institute: Institute;
   role: UserRole;
   leads: LeadRecord[];
@@ -38,6 +39,7 @@ interface AiWeeklyBrief {
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
   institute,
+  reportsOnly = false,
   role,
   leads,
   feeAccounts,
@@ -225,7 +227,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     setTimeout(() => setCopiedDigest(false), 1800);
   }
 
-  const [focusSection, setFocusSection] = useState('home');
+  const [focusSection, setFocusSection] = useState(reportsOnly?'metrics':'home');
   const canVisit = (id: string) => !allowedDestinations || allowedDestinations.includes(id);
   const newEnquiries = filteredLeads.filter(l => l.stage === 'New').length;
   const attention = [
@@ -236,8 +238,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   return (
     <div className="ey-view ey-home-view space-y-6">
-      <header className="studio-home-heading"><div><div className="studio-kicker">YOUR WORKSPACE <span> / </span> {institute.city}</div><h1>Good to see you.</h1><p>Here’s what’s happening at {institute.name}.</p></div><div className="studio-home-date"><CalendarCheck size={18}/>{new Intl.DateTimeFormat('en-IN',{weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Kolkata'}).format(new Date())}</div></header>
-      <nav aria-label="Home and reporting" className="studio-mode-tabs"><button type="button" aria-pressed={focusSection==='home'} onClick={()=>setFocusSection('home')}>Today</button><button type="button" aria-pressed={focusSection!=='home'} onClick={()=>setFocusSection('metrics')}>Reports &amp; analytics</button></nav>
+      <header className="studio-home-heading"><div><div className="studio-kicker">YOUR WORKSPACE <span> / </span> {institute.city}</div><h1>{reportsOnly?'Revenue reports':'Your revenue workspace.'}</h1><p>Here’s what’s happening at {institute.name}.</p></div><div className="studio-home-date"><CalendarCheck size={18}/>{new Intl.DateTimeFormat('en-IN',{weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Kolkata'}).format(new Date())}</div></header>
+      {!reportsOnly && <nav aria-label="Home and reporting" className="studio-mode-tabs"><button type="button" aria-pressed={focusSection==='home'} onClick={()=>setFocusSection('home')}>Today</button><button type="button" aria-pressed={focusSection!=='home'} onClick={()=>setFocusSection('metrics')}>Reports &amp; analytics</button></nav>}
       {focusSection !== 'home' && <FocusSections items={[{ id: 'metrics', label: 'Key metrics' }, { id: 'charts', label: 'Revenue insights' }, { id: 'team', label: 'Team performance' }, { id: 'digest', label: 'Daily report' }, { id: 'impact', label: 'Monthly impact' }]} value={focusSection} onChange={setFocusSection} />}
       <details className="studio-filters"><summary>Data filters {filtersActive ? '· Active' : '· All records'}</summary>
       {/* Revenue Intelligence Filter Bar */}
@@ -326,7 +328,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="studio-metrics">
           {[{label:'Total enquiries',value:String(admMetrics.totalLeads),note:`${newEnquiries} new enquiries`,Icon:Target},{label:'Admissions',value:String(admMetrics.admissionsCount),note:`${admMetrics.conversionRate}% conversion`,Icon:TrendingUp},{label:'Fees recorded',value:formatINR(feeMetrics.totalCollected,true),note:`${feeMetrics.collectionEfficiency}% collection ratio`,Icon:Wallet},{label:'Outstanding fees',value:formatINR(feeMetrics.totalOutstanding,true),note:`${feeMetrics.overdueAccounts} overdue accounts`,Icon:CircleDollarSign}].map((item,i)=><article key={item.label} className="studio-metric"><div><span>{item.label}</span><i className={`studio-metric-icon tone-${i}`}><item.Icon size={19}/></i></div><strong>{item.value}</strong><small>{item.note}</small></article>)}
         </div>
-        <div className="studio-home-grid"><article className="studio-cash-card"><div className="studio-card-heading"><div><small>FEE PERFORMANCE</small><h2>Collection overview</h2></div>{canVisit('fees') && <button onClick={()=>onNavigate('fees')} type="button">View fees <ArrowRight size={15}/></button>}</div><div className="studio-cash-body"><div className="studio-ring" role="img" aria-label={`${feeMetrics.collectionEfficiency}% collection ratio`} style={{background:`conic-gradient(#256b63 ${Math.max(0,Math.min(100,feeMetrics.collectionEfficiency))}%, #e7ebe9 0)`}}><div><strong>{feeMetrics.collectionEfficiency}%</strong><span>recorded</span></div></div><div className="studio-cash-legend"><div><i/><span>Recorded collections<strong>{formatINR(feeMetrics.totalCollected)}</strong></span></div><div><i/><span>Outstanding balance<strong>{formatINR(feeMetrics.totalOutstanding)}</strong></span></div><small>Ledger values, not independently verified settlement.</small></div></div><div className="studio-card-footer">Net collectible <strong>{formatINR(feeMetrics.netCollectible)}</strong></div></article>
+        <div className="studio-home-grid"><article className="studio-cash-card"><div className="studio-card-heading"><div><small>FEE PERFORMANCE</small><h2>Collection overview</h2></div>{canVisit('fees') && <button onClick={()=>onNavigate('fees')} type="button">View fees <ArrowRight size={15}/></button>}</div><div className="studio-cash-body"><div className="studio-ring" role="img" aria-label={`${feeMetrics.collectionEfficiency}% collection ratio`} style={{background:`conic-gradient(#5260d9 ${Math.max(0,Math.min(100,feeMetrics.collectionEfficiency))}%, #e7ebe9 0)`}}><div><strong>{feeMetrics.collectionEfficiency}%</strong><span>recorded</span></div></div><div className="studio-cash-legend"><div><i/><span>Recorded collections<strong>{formatINR(feeMetrics.totalCollected)}</strong></span></div><div><i/><span>Outstanding balance<strong>{formatINR(feeMetrics.totalOutstanding)}</strong></span></div><small>Ledger values, not independently verified settlement.</small></div></div><div className="studio-card-footer">Net collectible <strong>{formatINR(feeMetrics.netCollectible)}</strong></div></article>
         <article className="studio-attention"><div className="studio-card-heading"><div><small>YOUR NEXT STEPS</small><h2>Needs attention</h2></div><span className="studio-count">{attention.filter(item=>item.count>0).length} categories</span></div><div>{attention.length===0 ? <p className="studio-no-actions">No available action categories for your role.</p> : attention.map(item=><button type="button" key={item.title} onClick={()=>onNavigate(item.tab)} className="studio-attention-row"><i><item.Icon size={18}/></i><span><strong>{item.title}</strong><small>{item.detail}</small></span><b>{item.count}</b><ArrowRight size={16}/></button>)}</div>{canVisit('tasks') && <button className="studio-task-cta" type="button" onClick={()=>onNavigate('tasks')}>Open my tasks <ArrowRight size={17}/></button>}</article></div>
         <article className="studio-pipeline"><div className="studio-card-heading"><div><small>ADMISSIONS</small><h2>Enquiry pipeline</h2></div>{canVisit('admissions') && <button type="button" onClick={()=>onNavigate('admissions')}>Open admissions <ArrowRight size={15}/></button>}</div><div className="studio-stage-grid">{[{label:'Enquiries',count:admMetrics.totalLeads},{label:'Demos booked',count:admMetrics.demosBooked},{label:'Demos attended',count:admMetrics.demosAttended},{label:'Admitted',count:admMetrics.admissionsCount}].map((item,i)=><div key={item.label}><span>{String(i+1).padStart(2,'0')}</span><strong>{item.count}</strong><small>{item.label}</small><div className="studio-stage-track"><i style={{width:`${Math.min(100,item.count/Math.max(1,admMetrics.totalLeads)*100)}%`}}/></div></div>)}</div><p>Recorded activity counts; stages are not necessarily sequential.</p></article>
       </section>

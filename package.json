@@ -7,6 +7,7 @@
     "dev": "tsx server.ts",
     "build": "vite build && node scripts/check-bundle-size.mjs",
     "start": "node scripts/start-production.mjs",
+    "db:migrate": "node --experimental-strip-types scripts/migrate-postgres.mjs",
     "preview": "vite preview",
     "clean": "node -e \"for (const p of ['dist','server.js']) require('fs').rmSync(p,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit && eslint firestore.rules",

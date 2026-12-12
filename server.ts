@@ -60,7 +60,13 @@ async function startServer() {
           instanceKey: process.env.EDUYIELD_PG_INSTANCE_KEY || 'primary',
         })
       : pgPersistence;
-    const migrationFiles = ['001_initial_schema.sql', '002_remediation_tables.sql', '003_durable_ops_and_epics.sql']
+    const migrationFiles = [
+      '001_initial_schema.sql',
+      '002_remediation_tables.sql',
+      '003_durable_ops_and_epics.sql',
+      '004_erp_os_modules.sql',
+      '005_accounting_hr_calendar.sql',
+    ]
       .map((file) => {
         const fullPath = path.resolve(__dirname, 'docs', 'migrations', file);
         return fs.existsSync(fullPath) ? { version: file, sql: fs.readFileSync(fullPath, 'utf8') } : null;
@@ -129,6 +135,11 @@ async function startServer() {
     rateLimitStore,
     durableJobQueue,
     storageBackend: pgPool ? 'postgres' : 'file',
+    readinessCheck: pgPool
+      ? async () => {
+          await pgPool.query('SELECT 1');
+        }
+      : undefined,
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -166,7 +177,8 @@ async function startServer() {
         return;
       }
       const cleanPath = req.path.length > 1 ? req.path.replace(/\/+$/, '') : req.path;
-      if (!knownSpaRoutes.has(cleanPath.toLowerCase())) {
+      const isPublicEnquirePath = /^\/enquire\/[a-zA-Z0-9._-]+$/.test(cleanPath);
+      if (!knownSpaRoutes.has(cleanPath.toLowerCase()) && !isPublicEnquirePath) {
         res.status(404);
       }
       res.sendFile(path.join(distPath, 'index.html'));

@@ -67,6 +67,11 @@ interface GovernanceViewProps {
   leads: LeadRecord[];
   feeAccounts: FeeAccountRecord[];
   receiptCount: number;
+  moduleEntitlements?: import('../utils/erpEngine').InstituteModuleEntitlements;
+  onUpdateInstituteSettings?: (payload: {
+    segment?: Institute['segment'];
+    entitlements?: Partial<import('../utils/erpEngine').InstituteModuleEntitlements>;
+  }) => Promise<boolean>;
 }
 
 interface ServerHealthStatus {
@@ -86,6 +91,7 @@ const ALL_ROLES: PlatformOrTenantRole[] = [
   'Admission Counsellor',
   'Finance Manager',
   'Accountant',
+  'Teacher',
   'Institution Staff',
   'Read-only Auditor',
   'EduYield Super Administrator',
@@ -105,6 +111,8 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
   leads,
   feeAccounts,
   receiptCount,
+  moduleEntitlements,
+  onUpdateInstituteSettings,
 }) => {
   const [selectedRole, setSelectedRole] = useState<PlatformOrTenantRole>('Institution Owner');
   const [dryRunChannel, setDryRunChannel] = useState<'WhatsApp' | 'SMS' | 'Call'>('WhatsApp');
@@ -177,6 +185,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<PlatformOrTenantRole>('Admission Counsellor');
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
+  const [copiedInviteLink, setCopiedInviteLink] = useState(false);
   const [acceptToken, setAcceptToken] = useState('');
 
   const [branchName, setBranchName] = useState('');
@@ -510,7 +519,7 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
     };
   }, [leads, feeAccounts]);
 
-  const [focusSection, setFocusSection] = useState('health');
+  const [focusSection, setFocusSection] = useState('access');
 
   return (
     <div className="ey-view studio-governance space-y-6">
@@ -523,15 +532,15 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
         </h1>
       </div>
 
-      <FocusSections items={[{ id: 'health', label: 'System status' }, { id: 'access', label: 'Institute & access' }, { id: 'permissions', label: 'Permissions' }, { id: 'security', label: 'Account security' }, { id: 'outreach', label: 'Outreach safety' }]} value={focusSection} onChange={setFocusSection} />
+      <FocusSections items={[{ id: 'access', label: 'Institute & access' }, { id: 'health', label: 'System status' }, { id: 'permissions', label: 'Permissions' }, { id: 'security', label: 'Account security' }, { id: 'outreach', label: 'Outreach safety' }]} value={focusSection} onChange={setFocusSection} />
       {/* Backend Capability & Attribution Summary Row */}
       <div hidden={focusSection !== 'all' && focusSection !== 'health'} id="ey-panel-health" className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Server Runtime & Integration Gates</h2>
+              <h2 className="text-base font-semibold text-slate-900">Integration availability</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Live capability flags reported by `GET /api/health` on Express API.
+                See which services are available in this workspace.
               </p>
             </div>
             <Server className="w-5 h-5 text-[#0F4C3A] shrink-0" />
@@ -714,9 +723,27 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
               </form>
 
               {issuedToken && (
-                <div className="text-xs bg-amber-50 border border-amber-200 rounded-lg p-2.5 space-y-1">
-                  <div className="font-semibold text-amber-900">One-Time Invite Token (Share securely):</div>
-                  <code className="block break-all font-mono-num text-[11px] text-slate-900">{issuedToken}</code>
+                <div className="text-xs bg-amber-50 border border-amber-200 rounded-lg p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-900">One-Time Invite Link / Token (Share securely):</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${window.location.origin}/workspace?invite=${encodeURIComponent(issuedToken)}`;
+                        if (navigator.clipboard?.writeText) {
+                          void navigator.clipboard.writeText(url).catch(() => undefined);
+                        }
+                        setCopiedInviteLink(true);
+                        window.setTimeout(() => setCopiedInviteLink(false), 3000);
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-amber-300 text-amber-900 rounded hover:bg-amber-100"
+                    >
+                      {copiedInviteLink ? 'Invite Link Copied' : 'Copy Invite Link'}
+                    </button>
+                  </div>
+                  <code className="block break-all font-mono-num text-[11px] text-slate-900">
+                    {`${typeof window !== 'undefined' ? window.location.origin : ''}/workspace?invite=${issuedToken}`}
+                  </code>
                 </div>
               )}
 
@@ -864,16 +891,32 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
                   </form>
                   <div className="flex flex-wrap gap-2 text-xs">
                     {sessions.map((s) => (
-                      <span
+                      <div
                         key={s.id}
-                        className={`px-2.5 py-1 rounded-md border ${
+                        className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-md border ${
                           s.active
                             ? 'bg-emerald-50 border-emerald-200 text-emerald-900 font-medium'
                             : 'bg-slate-50 border-slate-200 text-slate-600'
                         }`}
                       >
-                        {s.label} ({s.startDate} → {s.endDate}){s.active ? ' · Active' : ''}
-                      </span>
+                        <span>
+                          {s.label} ({s.startDate} → {s.endDate}){s.active ? ' · Active' : ''}
+                        </span>
+                        {!s.active && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void tenantApi
+                                .activateSession(activeServerTenantId, s.id)
+                                .then(() => loadTenantDetails(activeServerTenantId))
+                                .catch((err) => setGovError(err instanceof Error ? err.message : 'Unable to activate session.'))
+                            }
+                            className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-slate-300 rounded hover:bg-slate-100"
+                          >
+                            Set Active
+                          </button>
+                        )}
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -2067,6 +2110,55 @@ export const GovernanceView: React.FC<GovernanceViewProps> = ({
           </div>
         )}
       </section>
+
+      {onUpdateInstituteSettings && moduleEntitlements && (
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Institution Mode &amp; Enabled ERP Modules</h2>
+            <p className="text-xs text-slate-500">
+              Tailor EduYield OS between K-12 School (Classes/Sections) and Coaching Institute (Courses/Batches) and enforce module entitlements server-side.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-700 mr-2">Institution Mode:</span>
+            {(['School', 'Coaching', 'Preschool', 'Skill Institute'] as const).map((seg) => (
+              <button
+                key={seg}
+                type="button"
+                onClick={() => void onUpdateInstituteSettings({ segment: seg })}
+                className={`px-3 py-1.5 rounded-lg border font-semibold ${
+                  institute.segment === seg
+                    ? 'bg-[#c8fb73] text-[#1e2220] border-[#1e2220]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {seg}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+            {(
+              [
+                ['admissions', 'Admissions'],
+                ['fees', 'Fees'],
+                ['students', 'Students SIS'],
+                ['academics', 'Academics'],
+                ['operations', 'Operations'],
+                ['parent', 'Family Portal'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2 p-2.5 border border-slate-200 rounded-lg cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={moduleEntitlements[key]}
+                  onChange={(e) => void onUpdateInstituteSettings({ entitlements: { [key]: e.target.checked } })}
+                />
+                <span className="font-medium text-slate-800">{label}</span>
+              </label>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

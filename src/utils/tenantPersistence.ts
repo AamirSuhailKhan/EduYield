@@ -28,6 +28,29 @@ import type {
   TenantOnboardingChecklist,
   TenantSubscriptionRecord,
 } from './tenantEngine.ts';
+import type {
+  ErpAttendanceSessionRecord,
+  ErpClassBatchRecord,
+  ErpExamMarkRecord,
+  ErpExamTermRecord,
+  ErpHomeworkRecord,
+  ErpLibraryBookRecord,
+  ErpLibraryLoanRecord,
+  ErpStaffLeaveRecord,
+  ErpStudentRecord,
+  ErpSubstitutionRecord,
+  ErpTimetableSlotRecord,
+  ErpTransportAllocationRecord,
+  ErpTransportRouteRecord,
+  InstituteModuleEntitlements,
+} from './erpEngine.ts';
+import type {
+  ErpAcademicEventRecord,
+  ErpAccountingPeriodLockRecord,
+  ErpExpenseRecord,
+  ErpPayrollProfileRecord,
+  ErpPayrollRunRecord,
+} from './accountingPayrollEngine.ts';
 import type { TenantMembership } from './rbac.ts';
 import { syncSnapshotToRelationalTables } from './postgresRelationalSync.ts';
 import type { FeeAccountRecord, Institute, LeadRecord, OperatorTask, TimelineInteraction } from './revenueLogic.ts';
@@ -73,6 +96,25 @@ export interface TenantStoreSnapshot {
   commsChannelConfigs?: Array<[string, CommsChannelConfig]>;
   b2bInvoiceDrafts?: B2bInvoiceDraftRecord[];
   b2bCreditNotes?: B2bCreditNoteRecord[];
+  moduleEntitlements?: Array<[string, InstituteModuleEntitlements]>;
+  classesBatches?: ErpClassBatchRecord[];
+  erpStudents?: ErpStudentRecord[];
+  attendanceSessions?: ErpAttendanceSessionRecord[];
+  timetableSlots?: ErpTimetableSlotRecord[];
+  substitutions?: ErpSubstitutionRecord[];
+  homeworkAssignments?: ErpHomeworkRecord[];
+  examTerms?: ErpExamTermRecord[];
+  examMarks?: ErpExamMarkRecord[];
+  staffLeaves?: ErpStaffLeaveRecord[];
+  libraryBooks?: ErpLibraryBookRecord[];
+  libraryLoans?: ErpLibraryLoanRecord[];
+  transportRoutes?: ErpTransportRouteRecord[];
+  transportAllocations?: ErpTransportAllocationRecord[];
+  academicEvents?: ErpAcademicEventRecord[];
+  expenses?: ErpExpenseRecord[];
+  accountingPeriodLocks?: ErpAccountingPeriodLockRecord[];
+  payrollProfiles?: ErpPayrollProfileRecord[];
+  payrollRuns?: ErpPayrollRunRecord[];
 }
 
 export interface BackupSnapshotMetadata {
@@ -173,6 +215,44 @@ export interface SqlQueryExecutor {
 export interface SqlMigrationFile {
   version: string;
   sql: string;
+}
+
+/**
+ * Executes a callback inside an ACID SQL transaction with transaction-local
+ * `app.current_institute_id` GUC (`SET LOCAL` semantics via `set_config(..., true)`),
+ * compatible with Neon PgBouncer transaction pooling and PostgreSQL RLS policies.
+ */
+export async function withTenantTransaction<T>(
+  executor: SqlQueryExecutor,
+  tenantUuid: string,
+  fn: (client: SqlPoolClient) => Promise<T>,
+  options?: { roleName?: string },
+): Promise<T> {
+  const client: SqlPoolClient = executor.connect ? await executor.connect() : executor;
+  let rolledBack = false;
+  try {
+    await client.query('BEGIN');
+    if (options?.roleName) {
+      if (!/^[a-z_][a-z0-9_]*$/i.test(options.roleName)) {
+        throw new Error('Invalid PostgreSQL role identifier.');
+      }
+      await client.query(`SET LOCAL ROLE ${options.roleName}`);
+    }
+    await client.query("SELECT set_config('app.current_institute_id', $1, true)", [tenantUuid]);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    if (!rolledBack) {
+      rolledBack = true;
+      await client.query('ROLLBACK').catch(() => undefined);
+    }
+    throw err;
+  } finally {
+    if (client.release) {
+      await client.release();
+    }
+  }
 }
 
 export class SnapshotVersionConflictError extends Error {

@@ -282,6 +282,10 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
   );
 
   const [focusSection, setFocusSection] = useState('templates');
+  const [templateQuery,setTemplateQuery]=useState('');
+  const [selectedTemplateId,setSelectedTemplateId]=useState<string|null>(null);
+  const matchingTemplates=visibleTemplates.filter(t=>`${t.name} ${t.language} ${t.cadenceStep}`.toLowerCase().includes(templateQuery.trim().toLowerCase()));
+  const activeTemplate=matchingTemplates.find(t=>t.id===selectedTemplateId)??matchingTemplates[0];
 
   return (
     <div className="ey-view studio-playbooksai space-y-6">
@@ -785,31 +789,8 @@ export const PlaybooksAiView: React.FC<PlaybooksAiViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {visibleTemplates.map((tpl) => (
-            <div key={tpl.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">{tpl.name}</h3>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {tpl.cadenceStep} · {tpl.language} · {tpl.tone} · {tpl.approvalStatus}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => copyText(tpl.id, tpl.body)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 border border-slate-200 rounded-md hover:bg-slate-50 shrink-0"
-                >
-                  {copiedId === tpl.id ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedId === tpl.id ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-              <p className="text-xs text-slate-700 leading-relaxed bg-[#F8F9FB] border border-slate-100 rounded-lg p-3">
-                {tpl.body}
-              </p>
-            </div>
-          ))}
-        </div>
+        <label className="nx-template-search"><span>Find a message draft</span><input type="search" value={templateQuery} onChange={e=>setTemplateQuery(e.target.value)} placeholder="Search by name, language or cadence" /></label>
+        <div className="nx-workbench"><section className="nx-record-list" aria-label="Message templates"><header><b>Draft library</b><small>{matchingTemplates.length} drafts</small></header><div>{matchingTemplates.length?matchingTemplates.map(t=><button key={t.id} type="button" aria-pressed={activeTemplate?.id===t.id} onClick={()=>setSelectedTemplateId(t.id)}><span className="nx-initial">{t.language.slice(0,1)}</span><span><b>{t.name}</b><small>{t.language} · {t.cadenceStep}</small><em>{t.approvalStatus}</em></span></button>):<p className="nx-empty">No matching drafts.</p>}</div></section><section className="nx-record-detail" aria-label="Draft preview">{activeTemplate?<><div className="nx-record-head"><span className="nx-kicker">DRAFT PREVIEW</span><h2>{activeTemplate.name}</h2><p>{activeTemplate.language} · {activeTemplate.tone}</p><span className="nx-record-badge">{activeTemplate.approvalStatus}</span></div><div className="nx-record-note"><p>{activeTemplate.body}</p></div><div className="nx-record-actions"><h3>Review before use</h3><p>Copy is a draft action only. Confirm consent, provider approval and policy before sending any message.</p><div><button type="button" className="nx-solid" onClick={()=>copyText(activeTemplate.id,activeTemplate.body)}>{copiedId===activeTemplate.id?'Copied':'Copy draft'}</button><button type="button" className="nx-outline" onClick={()=>setFocusSection('policy')}>Review message safety</button></div></div></>:<p className="nx-empty">Choose a draft to preview.</p>}</section></div>
       </section>
 
       {/* Default Fee Reminder Cadence SOP Table */}

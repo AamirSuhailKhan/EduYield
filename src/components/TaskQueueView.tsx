@@ -10,6 +10,7 @@ import {
 import { COUNSELLOR_SCRIPT_SKELETON, TOP_OBJECTION_PLAYBOOK } from '../data/seedData';
 
 interface TaskQueueViewProps {
+  initialTaskId?: string;
   instituteName: string;
   onGenerateReviews: () => void;
   tasks: OperatorTask[];
@@ -56,6 +57,7 @@ const CALL_OUTCOMES = [
 
 export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
   instituteName,
+  initialTaskId,
   onGenerateReviews,
   tasks,
   shiftHandovers = [],
@@ -76,10 +78,10 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
   const [cbTitle, setCbTitle] = useState('');
   const [cbPriority, setCbPriority] = useState<OperatorTask['priority']>('High');
   const [cbError, setCbError] = useState<string | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(tasks[0]?.id ?? null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialTaskId ?? null);
   const [outcome, setOutcome] = useState(CALL_OUTCOMES[0]);
   const [callNotes, setCallNotes] = useState('');
-  const [showScripts, setShowScripts] = useState(true);
+  const [showScripts, setShowScripts] = useState(false);
 
   const [aiResult, setAiResult] = useState<AiCallSummaryResult | null>(null);
   const [loadingAi, setLoadingAi] = useState(false);
@@ -93,7 +95,7 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
       if (deskFilter !== 'all' && t.desk !== deskFilter) return false;
       if (breachedOnly && !(t.status === 'Pending' && t.elapsedMinutes > t.slaMinutes)) return false;
       return true;
-    });
+    }).sort((a,b)=>Number(b.status==='Pending' && b.elapsedMinutes>b.slaMinutes)-Number(a.status==='Pending' && a.elapsedMinutes>a.slaMinutes)||({Urgent:0,High:1,Normal:2}[a.priority]-{Urgent:0,High:1,Normal:2}[b.priority])||a.dueAt.localeCompare(b.dueAt));
   }, [tasks, statusFilter, deskFilter, breachedOnly]);
 
   const shiftStats = useMemo(() => {
@@ -330,23 +332,8 @@ export const TaskQueueView: React.FC<TaskQueueViewProps> = ({
 
       {/* Managed Service Daily Shift & Handover Strip */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 bg-white border border-slate-200 rounded-xl p-4 items-center">
-        <div className="lg:col-span-6 grid grid-cols-4 gap-3 text-center sm:text-left">
-          <div>
-            <div className="text-[11px] text-slate-500">Pending</div>
-            <div className="text-lg font-mono-num font-semibold text-slate-900">{shiftStats.pending}</div>
-          </div>
-          <div>
-            <div className="text-[11px] text-slate-500">Completed</div>
-            <div className="text-lg font-mono-num font-semibold text-emerald-700">{shiftStats.completed}</div>
-          </div>
-          <div>
-            <div className="text-[11px] text-slate-500">Escalated</div>
-            <div className="text-lg font-mono-num font-semibold text-amber-700">{shiftStats.escalated}</div>
-          </div>
-          <div>
-            <div className="text-[11px] text-slate-500">SLA Breached</div>
-            <div className="text-lg font-mono-num font-semibold text-red-700">{shiftStats.slaBreached}</div>
-          </div>
+        <div className="lg:col-span-6 atlas-task-stats">
+          {([{label:'Pending',count:shiftStats.pending,status:'Pending',late:false},{label:'Completed',count:shiftStats.completed,status:'Completed',late:false},{label:'Escalated',count:shiftStats.escalated,status:'Escalated',late:false},{label:'Overdue',count:shiftStats.slaBreached,status:'Pending',late:true}] as const).map(v=><button type="button" key={v.label} aria-pressed={statusFilter===v.status && breachedOnly===v.late && deskFilter==='all'} onClick={()=>{setStatusFilter(v.status);setBreachedOnly(v.late);setDeskFilter('all');}}><span>{v.label}</span><strong>{v.count}</strong></button>)}
         </div>
         {onLogShiftHandover && (
           <form

@@ -19,6 +19,9 @@ import {
   Users,
   Search,
   ArrowRight,
+  GraduationCap,
+  CalendarDays,
+  Building2,
 } from 'lucide-react';
 import {
   auth,
@@ -39,12 +42,69 @@ import {
   validateFee,
 } from './utils/pilotSafety';
 import {
+  SEED_ACADEMIC_EVENTS,
+  SEED_ACCOUNTING_LOCKS,
+  SEED_ATTENDANCE_SESSIONS,
+  SEED_CLASSES_BATCHES,
+  SEED_ERP_STUDENTS,
+  SEED_EXAM_MARKS,
+  SEED_EXAM_TERMS,
+  SEED_EXPENSES,
   SEED_FEE_ACCOUNTS,
+  SEED_HOMEWORK,
   SEED_INSTITUTES,
   SEED_INTERACTIONS,
   SEED_LEADS,
+  SEED_LIBRARY_BOOKS,
+  SEED_LIBRARY_LOANS,
+  SEED_PAYROLL_PROFILES,
+  SEED_PAYROLL_RUNS,
+  SEED_SESSIONS,
+  SEED_STAFF_LEAVES,
+  SEED_SUBSTITUTIONS,
   SEED_TASKS,
+  SEED_TIMETABLE_SLOTS,
+  SEED_TRANSPORT_ALLOCATIONS,
+  SEED_TRANSPORT_ROUTES,
 } from './data/seedData';
+import {
+  buildDoubleEntryTrialBalance,
+  computePayrollItemAmounts,
+  inrToPaise,
+  type AcademicEventType,
+  type ErpAcademicEventRecord,
+  type ErpAccountingPeriodLockRecord,
+  type ErpExpenseRecord,
+  type ErpPayrollProfileRecord,
+  type ErpPayrollRunRecord,
+  type ExpenseCategory,
+  type ExpensePaymentMode,
+  type TrialBalanceReport,
+} from './utils/accountingPayrollEngine';
+import {
+  computeIndianGrade,
+  defaultModuleEntitlements,
+  detectTimetableConflict,
+  normalizeAdmissionNo,
+  validateExamMarkInput,
+  type AttendanceStatus,
+  type DayOfWeek,
+  type ErpAttendanceSessionRecord,
+  type ErpClassBatchRecord,
+  type ErpExamMarkRecord,
+  type ErpExamTermRecord,
+  type ErpHomeworkRecord,
+  type ErpLibraryBookRecord,
+  type ErpLibraryLoanRecord,
+  type ErpStaffLeaveRecord,
+  type ErpStudentRecord,
+  type ErpStudentStatus,
+  type ErpSubstitutionRecord,
+  type ErpTimetableSlotRecord,
+  type ErpTransportAllocationRecord,
+  type ErpTransportRouteRecord,
+  type InstituteModuleEntitlements,
+} from './utils/erpEngine';
 import {
   computeFeeDue,
   feeImportKey,
@@ -65,6 +125,8 @@ import { isDuplicateLeadError, tenantApi, type ServerBranchEntry, type ServerWor
 import { hasRolePermission, type PlatformOrTenantRole, type TenantMembership } from './utils/rbac';
 import type { InstituteLifecycleStatus, ParentSupportRequest } from './utils/tenantEngine';
 import { Brand } from './components/Brand';
+import { MotionBackdrop } from './components/MotionBackdrop';
+import { OperationsHome } from './components/OperationsHome';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { FeeLeadPrefill } from './components/FeeDeskView';
 
@@ -93,17 +155,45 @@ const GovernanceView = lazy(() =>
 const ParentPortalView = lazy(() =>
   import('./components/ParentPortalView').then((m) => ({ default: m.ParentPortalView })),
 );
+const StudentsView = lazy(() =>
+  import('./components/StudentsView').then((m) => ({ default: m.StudentsView })),
+);
+const AcademicsView = lazy(() =>
+  import('./components/AcademicsView').then((m) => ({ default: m.AcademicsView })),
+);
+const OperationsView = lazy(() =>
+  import('./components/OperationsView').then((m) => ({ default: m.OperationsView })),
+);
 const AuthModal = lazy(() =>
   import('./components/AuthModal').then((m) => ({ default: m.AuthModal })),
 );
+const PublicEnquiryPage = lazy(() =>
+  import('./components/PublicEnquiryPage').then((m) => ({ default: m.PublicEnquiryPage })),
+);
 
-type ActiveTab = 'overview' | 'admissions' | 'fees' | 'tasks' | 'playbooks' | 'audit' | 'governance' | 'parent';
+type ActiveTab =
+  | 'reports'
+  | 'overview'
+  | 'students'
+  | 'admissions'
+  | 'fees'
+  | 'academics'
+  | 'tasks'
+  | 'operations'
+  | 'playbooks'
+  | 'audit'
+  | 'governance'
+  | 'parent';
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'overview', label: 'Home', icon: LayoutDashboard },
+  { id: 'overview', label: 'Today', icon: LayoutDashboard },
+  { id: 'tasks', label: 'My tasks', icon: PhoneCall },
+  { id: 'students', label: 'Students', icon: GraduationCap },
   { id: 'admissions', label: 'Admissions', icon: UserPlus },
   { id: 'fees', label: 'Fees', icon: IndianRupee },
-  { id: 'tasks', label: 'My tasks', icon: PhoneCall },
+  { id: 'academics', label: 'Academics', icon: CalendarDays },
+  { id: 'reports', label: 'Reports', icon: FileSpreadsheet },
+  { id: 'operations', label: 'Operations', icon: Building2 },
   { id: 'playbooks', label: 'Automation', icon: BookOpen },
   { id: 'audit', label: 'Import data', icon: FileSpreadsheet },
   { id: 'parent', label: 'Family portal', icon: Users },
@@ -111,15 +201,23 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType
 ];
 
 const NAV_GROUPS: Array<{ label: string; ids: ActiveTab[] }> = [
-  { label: 'Workspace', ids: ['overview', 'admissions', 'fees', 'tasks'] },
-  { label: 'Tools', ids: ['playbooks', 'audit', 'parent'] },
-  { label: 'Manage', ids: ['governance'] },
+  { label: 'Workspace', ids: ['overview', 'tasks', 'students', 'admissions', 'fees', 'academics', 'reports'] },
+  { label: 'Operations tools', ids: ['operations', 'playbooks', 'audit', 'parent'] },
+  { label: 'Administration', ids: ['governance'] },
 ];
 const NAV_HINTS: Record<ActiveTab, string> = {
-  overview: 'Revenue at a glance', tasks: 'Follow-ups that need attention',
-  admissions: 'Manage enquiries and enrolments', fees: 'Review balances and payments',
-  playbooks: 'Templates and communication tools', audit: 'Import records and check readiness',
-  parent: 'Family balances and support', governance: 'Permissions, security and policy',
+  overview: 'Daily priorities and institute snapshot',
+  reports: 'Revenue analysis and monthly impact',
+  tasks: 'Follow-ups that need attention',
+  students: 'Canonical student directory and class batches',
+  admissions: 'Manage enquiries and enrolments',
+  fees: 'Review balances and payments',
+  academics: 'Attendance, timetable, homework and exams',
+  operations: 'Staff leave, library and transport',
+  playbooks: 'Templates and communication tools',
+  audit: 'Import records and check readiness',
+  parent: 'Family balances, academics and report cards',
+  governance: 'Permissions, security, modes and policy',
 };
 
 const KNOWN_PUBLIC_PATHS = new Set([
@@ -142,13 +240,14 @@ function normalizePathname(raw: string): string {
   return raw.length > 1 ? raw.replace(/\/+$/, '').toLowerCase() : '/';
 }
 
-const ROLES: UserRole[] = ['Owner', 'Principal', 'Counsellor', 'Caller', 'Accountant'];
+const ROLES: UserRole[] = ['Owner', 'Principal', 'Counsellor', 'Caller', 'Accountant', 'Teacher'];
 
 function mapMembershipToViewRole(role: PlatformOrTenantRole): UserRole {
   if (role === 'Principal' || role === 'Branch Manager') return 'Principal';
   if (role === 'Admission Counsellor' || role === 'Institution Staff') return 'Counsellor';
   if (role === 'EduYield Revenue Desk Executive' || role === 'EduYield Operations Manager') return 'Caller';
   if (role === 'Accountant' || role === 'Finance Manager' || role === 'Read-only Auditor') return 'Accountant';
+  if (role === 'Teacher') return 'Teacher';
   return 'Owner';
 }
 
@@ -158,8 +257,13 @@ function EduYieldWorkspace() {
   const [authReady, setAuthReady] = useState(!cloudConfigured);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [rawPathname, setRawPathname] = useState(() => window.location.pathname);
   const [currentPath, setCurrentPath] = useState(() => normalizePathname(window.location.pathname));
-  const [showLanding, setShowLanding] = useState(normalizePathname(window.location.pathname) !== '/workspace');
+  const [showLanding, setShowLanding] = useState(() => {
+    const p = normalizePathname(window.location.pathname);
+    const hasInvite = Boolean(new URLSearchParams(window.location.search).get('invite')?.trim());
+    return p !== '/workspace' && !hasInvite;
+  });
   const busy = useRef(false);
   const generation = useRef(0);
   const lastErrorRef = useRef<string | null>(null);
@@ -178,27 +282,42 @@ function EduYieldWorkspace() {
   const [serverApiReachable, setServerApiReachable] = useState(false);
   const [serverRbacMode, setServerRbacMode] = useState(false);
   const [activeMembership, setActiveMembership] = useState<TenantMembership | null>(null);
-  const [inviteTokenInput, setInviteTokenInput] = useState('');
+  const [inviteTokenInput, setInviteTokenInput] = useState(
+    () => new URLSearchParams(window.location.search).get('invite')?.trim() || '',
+  );
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [acceptingInvite, setAcceptingInvite] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [taskFocus, setTaskFocus] = useState<{ id: string; instituteId: string } | null>(null);
+  useEffect(() => { if (activeTab !== 'tasks') setTaskFocus(null); }, [activeTab]);
   const openLanding = () => {
     window.history.pushState({}, '', '/welcome');
+    setRawPathname('/welcome');
     setCurrentPath('/welcome');
     setShowLanding(true);
     window.scrollTo(0, 0);
   };
-  const openDemo = (desk?: 'admissions' | 'fees') => {
+  const openDemo = (desk?: 'admissions' | 'fees' | 'students' | 'academics' | 'operations' | 'tasks') => {
     window.history.pushState({}, '', '/workspace');
+    setRawPathname('/workspace');
     setCurrentPath('/workspace');
     setActiveTab(desk || 'overview');
     setShowLanding(false);
     window.scrollTo(0, 0);
   };
+  const openPublicEnquiry = (instId: string) => {
+    const target = `/enquire/${encodeURIComponent(instId)}`;
+    window.history.pushState({}, '', target);
+    setRawPathname(target);
+    setCurrentPath(normalizePathname(target));
+    window.scrollTo(0, 0);
+  };
   useEffect(() => {
     const handlePop = () => {
-      const next = normalizePathname(window.location.pathname);
+      const nextRaw = window.location.pathname;
+      const next = normalizePathname(nextRaw);
+      setRawPathname(nextRaw);
       setCurrentPath(next);
       setShowLanding(next !== '/workspace');
     };
@@ -275,9 +394,30 @@ function EduYieldWorkspace() {
   const [parentRequests, setParentRequests] = useState<ParentSupportRequest[]>([]);
   const [demoInstallmentPlans, setDemoInstallmentPlans] = useState<Record<string, { count: number; startDate: string }>>({});
   const [workspaceBranches, setWorkspaceBranches] = useState<ServerBranchEntry[]>([]);
-  const [workspaceSessions, setWorkspaceSessions] = useState<ServerWorkspaceResponse['sessions']>([]);
+  const [workspaceSessions, setWorkspaceSessions] = useState<ServerWorkspaceResponse['sessions']>(SEED_SESSIONS);
   const [accountStatus, setAccountStatus] = useState<InstituteLifecycleStatus>('active');
   const [feeLeadPrefill, setFeeLeadPrefill] = useState<FeeLeadPrefill | null>(null);
+  const [moduleEntitlements, setModuleEntitlements] = useState<InstituteModuleEntitlements>(defaultModuleEntitlements);
+  const [classesBatches, setClassesBatches] = useState<ErpClassBatchRecord[]>(SEED_CLASSES_BATCHES);
+  const [erpStudents, setErpStudents] = useState<ErpStudentRecord[]>(SEED_ERP_STUDENTS);
+  const [attendanceSessions, setAttendanceSessions] = useState<ErpAttendanceSessionRecord[]>(SEED_ATTENDANCE_SESSIONS);
+  const [timetableSlots, setTimetableSlots] = useState<ErpTimetableSlotRecord[]>(SEED_TIMETABLE_SLOTS);
+  const [substitutions, setSubstitutions] = useState<ErpSubstitutionRecord[]>(SEED_SUBSTITUTIONS);
+  const [homeworkAssignments, setHomeworkAssignments] = useState<ErpHomeworkRecord[]>(SEED_HOMEWORK);
+  const [examTerms, setExamTerms] = useState<ErpExamTermRecord[]>(SEED_EXAM_TERMS);
+  const [examMarks, setExamMarks] = useState<ErpExamMarkRecord[]>(SEED_EXAM_MARKS);
+  const [staffLeaves, setStaffLeaves] = useState<ErpStaffLeaveRecord[]>(SEED_STAFF_LEAVES);
+  const [libraryBooks, setLibraryBooks] = useState<ErpLibraryBookRecord[]>(SEED_LIBRARY_BOOKS);
+  const [libraryLoans, setLibraryLoans] = useState<ErpLibraryLoanRecord[]>(SEED_LIBRARY_LOANS);
+  const [transportRoutes, setTransportRoutes] = useState<ErpTransportRouteRecord[]>(SEED_TRANSPORT_ROUTES);
+  const [transportAllocations, setTransportAllocations] = useState<ErpTransportAllocationRecord[]>(SEED_TRANSPORT_ALLOCATIONS);
+  const [academicEvents, setAcademicEvents] = useState<ErpAcademicEventRecord[]>(SEED_ACADEMIC_EVENTS);
+  const [expenses, setExpenses] = useState<ErpExpenseRecord[]>(SEED_EXPENSES);
+  const [accountingLocks, setAccountingLocks] = useState<ErpAccountingPeriodLockRecord[]>(SEED_ACCOUNTING_LOCKS);
+  const [serverTrialBalance, setServerTrialBalance] = useState<TrialBalanceReport | null>(null);
+  const [payrollProfiles, setPayrollProfiles] = useState<ErpPayrollProfileRecord[]>(SEED_PAYROLL_PROFILES);
+  const [payrollRuns, setPayrollRuns] = useState<ErpPayrollRunRecord[]>(SEED_PAYROLL_RUNS);
+  const [activeSessionLabel, setActiveSessionLabel] = useState<string>('2026-27');
 
   // Unified Timeline Drawer State
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -299,8 +439,29 @@ function EduYieldWorkspace() {
     setParentRequests([]);
     setDemoInstallmentPlans({});
     setWorkspaceBranches([]);
-    setWorkspaceSessions([]);
+    setWorkspaceSessions(SEED_SESSIONS);
     setAccountStatus('active');
+    setModuleEntitlements(defaultModuleEntitlements());
+    setClassesBatches(SEED_CLASSES_BATCHES);
+    setErpStudents(SEED_ERP_STUDENTS);
+    setAttendanceSessions(SEED_ATTENDANCE_SESSIONS);
+    setTimetableSlots(SEED_TIMETABLE_SLOTS);
+    setSubstitutions(SEED_SUBSTITUTIONS);
+    setHomeworkAssignments(SEED_HOMEWORK);
+    setExamTerms(SEED_EXAM_TERMS);
+    setExamMarks(SEED_EXAM_MARKS);
+    setStaffLeaves(SEED_STAFF_LEAVES);
+    setLibraryBooks(SEED_LIBRARY_BOOKS);
+    setLibraryLoans(SEED_LIBRARY_LOANS);
+    setTransportRoutes(SEED_TRANSPORT_ROUTES);
+    setTransportAllocations(SEED_TRANSPORT_ALLOCATIONS);
+    setAcademicEvents(SEED_ACADEMIC_EVENTS);
+    setExpenses(SEED_EXPENSES);
+    setAccountingLocks(SEED_ACCOUNTING_LOCKS);
+    setServerTrialBalance(null);
+    setPayrollProfiles(SEED_PAYROLL_PROFILES);
+    setPayrollRuns(SEED_PAYROLL_RUNS);
+    setActiveSessionLabel('2026-27');
   }
 
   function applySnapshot(snap: WorkspaceSnapshot) {
@@ -349,6 +510,28 @@ function EduYieldWorkspace() {
     setWorkspaceBranches(ws.branches ?? []);
     setWorkspaceSessions(ws.sessions ?? []);
     setAccountStatus(ws.accountStatus ?? 'active');
+    setModuleEntitlements(ws.moduleEntitlements ?? defaultModuleEntitlements());
+    setClassesBatches(ws.classesBatches ?? []);
+    setErpStudents(ws.erpStudents ?? []);
+    setAttendanceSessions(ws.attendanceSessions ?? []);
+    setTimetableSlots(ws.timetableSlots ?? []);
+    setSubstitutions(ws.substitutions ?? []);
+    setHomeworkAssignments(ws.homeworkAssignments ?? []);
+    setExamTerms(ws.examTerms ?? []);
+    setExamMarks(ws.examMarks ?? []);
+    setStaffLeaves(ws.staffLeaves ?? []);
+    setLibraryBooks(ws.libraryBooks ?? []);
+    setLibraryLoans(ws.libraryLoans ?? []);
+    setTransportRoutes(ws.transportRoutes ?? []);
+    setTransportAllocations(ws.transportAllocations ?? []);
+    setAcademicEvents(ws.academicEvents ?? []);
+    setExpenses(ws.expenses ?? []);
+    setAccountingLocks(ws.accountingPeriodLocks ?? []);
+    setServerTrialBalance(ws.trialBalance ?? null);
+    setPayrollProfiles(ws.payrollProfiles ?? []);
+    setPayrollRuns(ws.payrollRuns ?? []);
+    const activeSess = (ws.sessions ?? []).find((s) => s.active)?.label;
+    if (activeSess) setActiveSessionLabel(activeSess);
     setCloudNeedsSeed(false);
   }
 
@@ -439,19 +622,19 @@ function EduYieldWorkspace() {
               t.institute.id === ws.institute.id
                 ? ws.institute
                 : {
-                    id: t.institute.id,
-                    name: t.institute.name,
-                    city: t.institute.city,
-                    segment: (['Coaching', 'School', 'Preschool', 'Skill Institute'].includes(t.institute.segment)
-                      ? t.institute.segment
-                      : 'Coaching') as Institute['segment'],
-                    deskMode: 'both',
-                    monthlyAdSpend: 0,
-                    avgAdmissionValue: 0,
-                    activeStudents: 0,
-                    retainerFee: 0,
-                    performanceRate: 0,
-                  },
+                  id: t.institute.id,
+                  name: t.institute.name,
+                  city: t.institute.city,
+                  segment: (['Coaching', 'School', 'Preschool', 'Skill Institute'].includes(t.institute.segment)
+                    ? t.institute.segment
+                    : 'Coaching') as Institute['segment'],
+                  deskMode: 'both',
+                  monthlyAdSpend: 0,
+                  avgAdmissionValue: 0,
+                  activeStudents: 0,
+                  retainerFee: 0,
+                  performanceRate: 0,
+                },
             );
             setServerRbacMode(true);
             applyServerWorkspace(ws, mergedInsts);
@@ -560,6 +743,91 @@ function EduYieldWorkspace() {
     [payments, activeInstitute?.id],
   );
 
+  const instituteClasses = useMemo(
+    () => classesBatches.filter((c) => c.instituteId === activeInstitute?.id),
+    [classesBatches, activeInstitute?.id],
+  );
+  const instituteStudents = useMemo(
+    () => erpStudents.filter((s) => s.instituteId === activeInstitute?.id),
+    [erpStudents, activeInstitute?.id],
+  );
+  const instituteAttendance = useMemo(
+    () => attendanceSessions.filter((s) => s.instituteId === activeInstitute?.id),
+    [attendanceSessions, activeInstitute?.id],
+  );
+  const instituteTimetable = useMemo(
+    () => timetableSlots.filter((s) => s.instituteId === activeInstitute?.id),
+    [timetableSlots, activeInstitute?.id],
+  );
+  const instituteSubstitutions = useMemo(
+    () => substitutions.filter((s) => s.instituteId === activeInstitute?.id),
+    [substitutions, activeInstitute?.id],
+  );
+  const instituteHomework = useMemo(
+    () => homeworkAssignments.filter((h) => h.instituteId === activeInstitute?.id),
+    [homeworkAssignments, activeInstitute?.id],
+  );
+  const instituteExamTerms = useMemo(
+    () => examTerms.filter((t) => t.instituteId === activeInstitute?.id),
+    [examTerms, activeInstitute?.id],
+  );
+  const instituteExamMarks = useMemo(
+    () => examMarks.filter((m) => m.instituteId === activeInstitute?.id),
+    [examMarks, activeInstitute?.id],
+  );
+  const instituteLeaves = useMemo(
+    () => staffLeaves.filter((l) => l.instituteId === activeInstitute?.id),
+    [staffLeaves, activeInstitute?.id],
+  );
+  const instituteLibraryBooks = useMemo(
+    () => libraryBooks.filter((b) => b.instituteId === activeInstitute?.id),
+    [libraryBooks, activeInstitute?.id],
+  );
+  const instituteLibraryLoans = useMemo(
+    () => libraryLoans.filter((l) => l.instituteId === activeInstitute?.id),
+    [libraryLoans, activeInstitute?.id],
+  );
+  const instituteTransportRoutes = useMemo(
+    () => transportRoutes.filter((r) => r.instituteId === activeInstitute?.id),
+    [transportRoutes, activeInstitute?.id],
+  );
+  const instituteTransportAllocations = useMemo(
+    () => transportAllocations.filter((a) => a.instituteId === activeInstitute?.id),
+    [transportAllocations, activeInstitute?.id],
+  );
+  const instituteSessions = useMemo(
+    () => (workspaceSessions ?? []).filter((s) => !s.instituteId || s.instituteId === activeInstitute?.id),
+    [workspaceSessions, activeInstitute?.id],
+  );
+  const instituteAcademicEvents = useMemo(
+    () => academicEvents.filter((e) => e.instituteId === activeInstitute?.id),
+    [academicEvents, activeInstitute?.id],
+  );
+  const instituteExpenses = useMemo(
+    () => expenses.filter((e) => e.instituteId === activeInstitute?.id),
+    [expenses, activeInstitute?.id],
+  );
+  const instituteAccountingLocks = useMemo(
+    () => accountingLocks.filter((l) => l.instituteId === activeInstitute?.id),
+    [accountingLocks, activeInstitute?.id],
+  );
+  const institutePayrollProfiles = useMemo(
+    () => payrollProfiles.filter((p) => p.instituteId === activeInstitute?.id),
+    [payrollProfiles, activeInstitute?.id],
+  );
+  const institutePayrollRuns = useMemo(
+    () => payrollRuns.filter((r) => r.instituteId === activeInstitute?.id),
+    [payrollRuns, activeInstitute?.id],
+  );
+  const instituteTrialBalance = useMemo(() => {
+    if (user && serverRbacMode) return serverTrialBalance;
+    return buildDoubleEntryTrialBalance({
+      feeAccounts: instituteFees,
+      expenses: instituteExpenses,
+      payrollRuns: institutePayrollRuns,
+    });
+  }, [user, serverRbacMode, serverTrialBalance, instituteFees, instituteExpenses, institutePayrollRuns]);
+
   const pendingTaskCount = useMemo(
     () => instituteTasks.filter((t) => t.status === 'Pending').length,
     [instituteTasks],
@@ -576,36 +844,63 @@ function EduYieldWorkspace() {
   );
 
   const visibleNavItems = useMemo(() => {
-    if (!user || !serverRbacMode || !activeMembership) return NAV_ITEMS;
+    const filterByEntitlement = (items: typeof NAV_ITEMS) =>
+      items.filter((item) => {
+        if (item.id === 'admissions' && !moduleEntitlements.admissions) return false;
+        if (item.id === 'fees' && !moduleEntitlements.fees) return false;
+        if (item.id === 'students' && !moduleEntitlements.students) return false;
+        if (item.id === 'academics' && !moduleEntitlements.academics) return false;
+        if (item.id === 'operations' && !moduleEntitlements.operations) return false;
+        if (item.id === 'parent' && !moduleEntitlements.parent) return false;
+        return true;
+      });
+
+    if (!user || !serverRbacMode || !activeMembership) {
+      if (role === 'Teacher') {
+        return filterByEntitlement(
+          NAV_ITEMS.filter((item) => ['overview', 'tasks', 'students', 'academics', 'operations'].includes(item.id)),
+        );
+      }
+      return filterByEntitlement(NAV_ITEMS);
+    }
     const r = activeMembership.role;
     if (r === 'Parent') {
       return NAV_ITEMS.filter((item) => item.id === 'parent');
     }
-    return NAV_ITEMS.filter((item) => {
-      switch (item.id) {
-        case 'overview':
-          return hasRolePermission(r, 'tenant:view');
-        case 'admissions':
-          return hasRolePermission(r, 'leads:view');
-        case 'fees':
-          return hasRolePermission(r, 'fees:view');
-        case 'tasks':
-          return hasRolePermission(r, 'tasks:work');
-        case 'playbooks':
-          return hasRolePermission(r, 'tenant:view');
-        case 'audit':
-          return (
-            hasRolePermission(r, 'audit:view') ||
-            hasRolePermission(r, 'leads:write') ||
-            hasRolePermission(r, 'fees:write')
-          );
-        case 'parent':
-          return hasRolePermission(r, 'fees:view') || hasRolePermission(r, 'parent:self_view');
-        case 'governance':
-          return hasRolePermission(r, 'tenant:view');
-      }
-    });
-  }, [user, serverRbacMode, activeMembership]);
+    return filterByEntitlement(
+      NAV_ITEMS.filter((item) => {
+        switch (item.id) {
+          case 'overview':
+          case 'reports':
+            return hasRolePermission(r, 'tenant:view');
+          case 'students':
+            return hasRolePermission(r, 'students:view');
+          case 'admissions':
+            return hasRolePermission(r, 'leads:view');
+          case 'fees':
+            return hasRolePermission(r, 'fees:view');
+          case 'academics':
+            return hasRolePermission(r, 'academics:view');
+          case 'tasks':
+            return hasRolePermission(r, 'tasks:work');
+          case 'operations':
+            return hasRolePermission(r, 'operations:view');
+          case 'playbooks':
+            return hasRolePermission(r, 'tenant:view');
+          case 'audit':
+            return (
+              hasRolePermission(r, 'audit:view') ||
+              hasRolePermission(r, 'leads:write') ||
+              hasRolePermission(r, 'fees:write')
+            );
+          case 'parent':
+            return hasRolePermission(r, 'fees:view') || hasRolePermission(r, 'parent:self_view');
+          case 'governance':
+            return hasRolePermission(r, 'tenant:view');
+        }
+      }),
+    );
+  }, [user, serverRbacMode, activeMembership, moduleEntitlements, role]);
 
   useEffect(() => {
     if (visibleNavItems.length > 0 && !visibleNavItems.some((item) => item.id === activeTab)) {
@@ -640,11 +935,30 @@ function EduYieldWorkspace() {
         displayName: user.displayName || user.email || 'Team Member',
       });
       setInviteTokenInput('');
+      if (new URLSearchParams(window.location.search).has('invite')) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
       await refreshServerWorkspace(accepted.membership.instituteId);
+      setNotice('Joined workspace via invitation link.');
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : 'Unable to accept invitation.');
     } finally {
       setAcceptingInvite(false);
+    }
+  }
+
+  async function handleDownloadFeeReceiptPdf(receiptId: string, reference: string) {
+    if (!activeInstitute || !user || !serverRbacMode) return;
+    try {
+      const blob = await tenantApi.downloadReceiptPdf(activeInstitute.id, receiptId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `eduyield-receipt-${reference}.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Server PDF receipt is disabled until ENABLE_PDF_RECEIPTS=true.');
     }
   }
 
@@ -742,7 +1056,7 @@ function EduYieldWorkspace() {
           retainerFee: 0,
           performanceRate: 0,
         };
-        await save([create('institutes', institute)], () => {});
+        await save([create('institutes', institute)], () => { });
         setSelectedInstituteId(institute.id);
       }
     });
@@ -1436,6 +1750,1010 @@ function EduYieldWorkspace() {
     setActiveTab('fees');
   }
 
+  // ==================== EDUYIELD OS 2027 ERP HANDLERS ====================
+
+  function handleUpdateInstituteSettings(payload: {
+    segment?: Institute['segment'];
+    entitlements?: Partial<InstituteModuleEntitlements>;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.updateInstituteSettings(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      if (payload.segment) {
+        setInstitutes((prev) =>
+          prev.map((inst) => (inst.id === activeInstitute.id ? { ...inst, segment: payload.segment! } : inst)),
+        );
+      }
+      if (payload.entitlements) {
+        setModuleEntitlements((prev) => ({ ...prev, ...payload.entitlements }));
+      }
+      setNotice('Updated institution mode and module entitlements.');
+    });
+  }
+
+  function handleCreateClassBatch(payload: {
+    name: string;
+    capacity: number;
+    annualFeeInr: number;
+    homeroomTeacher: string;
+    sessionLabel: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createClassBatch(activeInstitute.id, {
+          ...payload,
+          mode: activeInstitute.segment === 'Coaching' || activeInstitute.segment === 'Skill Institute' ? 'Coaching' : 'School',
+        });
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const cleanName = payload.name.trim();
+      if (cleanName.length < 2) throw new Error('Class/batch name must be at least 2 characters.');
+      if (instituteClasses.some((c) => c.name.trim().toLowerCase() === cleanName.toLowerCase())) {
+        throw new Error(`"${cleanName}" already exists.`);
+      }
+      const next: ErpClassBatchRecord = {
+        id: id('cls'),
+        instituteId: activeInstitute.id,
+        sessionLabel: payload.sessionLabel || activeSessionLabel,
+        mode: activeInstitute.segment === 'Coaching' || activeInstitute.segment === 'Skill Institute' ? 'Coaching' : 'School',
+        name: cleanName,
+        code: cleanName.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10) || 'CLS',
+        capacity: Math.max(1, payload.capacity),
+        annualFeeInr: Math.max(0, payload.annualFeeInr),
+        homeroomTeacher: payload.homeroomTeacher || undefined,
+        createdAt: new Date().toISOString(),
+      };
+      setClassesBatches((prev) => [next, ...prev]);
+    });
+  }
+
+  function handleCreateStudent(payload: {
+    studentName: string;
+    guardianName: string;
+    guardianPhone: string;
+    classBatchId?: string;
+    sessionLabel: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createStudent(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const digits = normalizeIndianMobile(payload.guardianPhone);
+      if (!digits) throw new Error('Valid 10-digit Indian guardian mobile number is required.');
+      const cls = instituteClasses.find((c) => c.id === payload.classBatchId);
+      if (cls) {
+        const occupied = instituteStudents.filter((s) => s.classBatchId === cls.id && s.status === 'active').length;
+        if (occupied >= cls.capacity) throw new Error(`Capacity reached for "${cls.name}" (${cls.capacity} seats).`);
+      }
+      const now = new Date().toISOString();
+      const stu: ErpStudentRecord = {
+        id: id('stu'),
+        instituteId: activeInstitute.id,
+        classBatchId: cls?.id,
+        admissionNo: normalizeAdmissionNo(instituteStudents.length + 1, payload.sessionLabel || activeSessionLabel),
+        studentName: payload.studentName.trim(),
+        guardianName: payload.guardianName.trim(),
+        guardianPhone: `+91 ${digits}`,
+        sessionLabel: payload.sessionLabel || activeSessionLabel,
+        classBatchName: cls?.name || 'General Batch',
+        rollNo: String(instituteStudents.length + 1),
+        status: 'active',
+        enrolledAt: now,
+        updatedAt: now,
+      };
+      setErpStudents((prev) => [stu, ...prev]);
+    });
+  }
+
+  function handleEnrollLeadToStudent(lead: LeadRecord) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        const res = await tenantApi.enrollLeadIntoStudent(activeInstitute.id, lead.id, {});
+        await refreshServerWorkspace(activeInstitute.id);
+        setNotice(
+          res.alreadyEnrolled
+            ? `Student already enrolled (${res.student.admissionNo}) — prevented duplicate.`
+            : `Enrolled ${res.student.studentName} (${res.student.admissionNo}) cleanly.`,
+        );
+        setActiveTab('students');
+        return;
+      }
+      const existing = instituteStudents.find((s) => s.originLeadId === lead.id);
+      if (existing) {
+        setNotice(`Student already enrolled (${existing.admissionNo}) — opened Students directory.`);
+        setActiveTab('students');
+        return;
+      }
+      const cls = instituteClasses.find(
+        (c) => c.name.trim().toLowerCase() === lead.courseInterest.trim().toLowerCase(),
+      );
+      if (cls) {
+        const occupied = instituteStudents.filter((s) => s.classBatchId === cls.id && s.status === 'active').length;
+        if (occupied >= cls.capacity) throw new Error(`Capacity reached for "${cls.name}".`);
+      }
+      const now = new Date().toISOString();
+      const digits = normalizeIndianMobile(lead.phone) || '9000000000';
+      const stu: ErpStudentRecord = {
+        id: id('stu'),
+        instituteId: activeInstitute.id,
+        classBatchId: cls?.id,
+        originLeadId: lead.id,
+        admissionNo: normalizeAdmissionNo(instituteStudents.length + 1, activeSessionLabel),
+        studentName: lead.studentName,
+        guardianName: lead.guardianName,
+        guardianPhone: `+91 ${digits}`,
+        sessionLabel: activeSessionLabel,
+        classBatchName: cls?.name || lead.courseInterest,
+        rollNo: String(instituteStudents.length + 1),
+        status: 'active',
+        enrolledAt: now,
+        updatedAt: now,
+      };
+      setErpStudents((prev) => [stu, ...prev]);
+      setLeads((prev) =>
+        prev.map((l) =>
+          l.id === lead.id
+            ? { ...l, stage: 'Admitted', lastNote: `Enrolled as ${stu.admissionNo} (${stu.classBatchName}).` }
+            : l,
+        ),
+      );
+      const existingFee = instituteFees.find(
+        (f) =>
+          normalizeIndianMobile(f.phone) === digits &&
+          f.studentName.trim().toLowerCase() === stu.studentName.trim().toLowerCase() &&
+          f.classBatch.trim().toLowerCase() === stu.classBatchName.trim().toLowerCase(),
+      );
+      if (!existingFee && lead.feeValue > 0) {
+        const feeAcc: FeeAccountRecord = {
+          id: id('fee'),
+          instituteId: activeInstitute.id,
+          studentName: stu.studentName,
+          guardianName: stu.guardianName,
+          phone: stu.guardianPhone,
+          classBatch: stu.classBatchName,
+          termLabel: `${activeSessionLabel} Admission Fee`,
+          totalFee: lead.feeValue,
+          concessionAmount: 0,
+          concessionReason: null,
+          concessionApprover: null,
+          paidAmount: 0,
+          dueDate: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10),
+          daysOverdue: 0,
+          paymentMode: 'UPI',
+          reconciliationStatus: 'Pending',
+          autoPayEnrolled: false,
+          holdSensitive: false,
+          holdReason: null,
+          promiseStatus: 'None',
+          promiseDate: null,
+          promiseAmount: null,
+          preferredLanguage: lead.preferredLanguage,
+          cadenceStage: 'Manual review',
+          lastOutboundAt: null,
+        };
+        setFeeAccounts((prev) => [feeAcc, ...prev]);
+      }
+      setNotice(`Enrolled ${stu.studentName} (${stu.admissionNo}) cleanly.`);
+      setActiveTab('students');
+    });
+  }
+
+  function handleUpdateStudentStatus(
+    studentId: string,
+    payload: { status: ErpStudentStatus; classBatchId?: string; sessionLabel?: string; reason?: string },
+  ) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.updateStudentStatus(activeInstitute.id, studentId, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const cls = payload.classBatchId ? instituteClasses.find((c) => c.id === payload.classBatchId) : undefined;
+      setErpStudents((prev) =>
+        prev.map((s) =>
+          s.id === studentId
+            ? {
+                ...s,
+                status: payload.status,
+                classBatchId: cls?.id ?? s.classBatchId,
+                classBatchName: cls?.name ?? s.classBatchName,
+                sessionLabel: payload.sessionLabel || s.sessionLabel,
+                updatedAt: new Date().toISOString(),
+              }
+            : s,
+        ),
+      );
+    });
+  }
+
+  function handleSaveAttendance(payload: {
+    classBatchId: string;
+    schoolDate: string;
+    status: 'draft' | 'submitted';
+    entries: Array<{ studentId: string; status: AttendanceStatus; note: string }>;
+    correctionReason?: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.saveAttendanceSession(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const existing = instituteAttendance.find(
+        (s) => s.classBatchId === payload.classBatchId && s.schoolDate === payload.schoolDate,
+      );
+      if (existing?.status === 'submitted' && (!payload.correctionReason || payload.correctionReason.trim().length < 5)) {
+        throw new Error('Submitted attendance requires a correction reason (min 5 characters) to edit.');
+      }
+      const cls = instituteClasses.find((c) => c.id === payload.classBatchId);
+      const next: ErpAttendanceSessionRecord = {
+        id: existing?.id ?? id('att'),
+        instituteId: activeInstitute.id,
+        classBatchId: payload.classBatchId,
+        classBatchName: cls?.name ?? 'Class',
+        schoolDate: payload.schoolDate,
+        sessionLabel: activeSessionLabel,
+        status: payload.status,
+        markedBy: `${role} Desk`,
+        lastCorrectionReason: existing?.status === 'submitted' ? payload.correctionReason?.trim() : undefined,
+        updatedAt: new Date().toISOString(),
+        entries: payload.entries.map((e) => {
+          const stu = instituteStudents.find((st) => st.id === e.studentId);
+          return {
+            studentId: e.studentId,
+            studentName: stu?.studentName ?? 'Student',
+            admissionNo: stu?.admissionNo ?? 'EY-000',
+            status: e.status,
+            note: e.note,
+          };
+        }),
+      };
+      setAttendanceSessions((prev) =>
+        existing ? prev.map((s) => (s.id === existing.id ? next : s)) : [next, ...prev],
+      );
+    });
+  }
+
+  function handleCreateTimetableSlot(payload: {
+    classBatchId: string;
+    dayOfWeek: DayOfWeek;
+    periodNo: number;
+    startTime: string;
+    endTime: string;
+    subjectName: string;
+    teacherName: string;
+    room: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createTimetableSlot(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const cls = instituteClasses.find((c) => c.id === payload.classBatchId);
+      if (!cls) throw new Error('Select a valid class or batch.');
+      const conflict = detectTimetableConflict(instituteTimetable, {
+        instituteId: activeInstitute.id,
+        sessionLabel: cls.sessionLabel,
+        classBatchId: cls.id,
+        dayOfWeek: payload.dayOfWeek,
+        periodNo: payload.periodNo,
+        teacherName: payload.teacherName,
+      });
+      if (conflict) {
+        throw new Error(
+          conflict.kind === 'teacher_busy'
+            ? `Schedule conflict: ${payload.teacherName} is already teaching ${conflict.conflictingSlot.classBatchName} on ${payload.dayOfWeek} Period ${payload.periodNo}.`
+            : `Slot already occupied for ${cls.name} on ${payload.dayOfWeek} Period ${payload.periodNo}.`,
+        );
+      }
+      const next: ErpTimetableSlotRecord = {
+        id: id('tt'),
+        instituteId: activeInstitute.id,
+        sessionLabel: cls.sessionLabel,
+        classBatchId: cls.id,
+        classBatchName: cls.name,
+        dayOfWeek: payload.dayOfWeek,
+        periodNo: payload.periodNo,
+        startTime: payload.startTime,
+        endTime: payload.endTime,
+        subjectName: payload.subjectName,
+        teacherName: payload.teacherName,
+        room: payload.room,
+      };
+      setTimetableSlots((prev) => [...prev, next]);
+    });
+  }
+
+  function handleAssignSubstitution(payload: {
+    slotId: string;
+    substituteDate: string;
+    substituteTeacher: string;
+    reason: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.assignSubstitution(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const slot = instituteTimetable.find((s) => s.id === payload.slotId);
+      if (!slot) throw new Error('Period slot not found.');
+      if (payload.substituteTeacher.trim().toLowerCase() === slot.teacherName.trim().toLowerCase()) {
+        throw new Error('Substitute teacher must differ from regular faculty.');
+      }
+      const conflict = detectTimetableConflict(instituteTimetable, {
+        id: slot.id,
+        instituteId: activeInstitute.id,
+        sessionLabel: slot.sessionLabel,
+        classBatchId: slot.classBatchId,
+        dayOfWeek: slot.dayOfWeek,
+        periodNo: slot.periodNo,
+        teacherName: payload.substituteTeacher,
+      });
+      if (conflict?.kind === 'teacher_busy') {
+        throw new Error(`${payload.substituteTeacher} is busy in ${conflict.conflictingSlot.classBatchName} during ${slot.dayOfWeek} Period ${slot.periodNo}.`);
+      }
+      const rec: ErpSubstitutionRecord = {
+        id: id('sub'),
+        instituteId: activeInstitute.id,
+        slotId: slot.id,
+        classBatchId: slot.classBatchId,
+        classBatchName: slot.classBatchName,
+        dayOfWeek: slot.dayOfWeek,
+        periodNo: slot.periodNo,
+        subjectName: slot.subjectName,
+        substituteDate: payload.substituteDate,
+        originalTeacher: slot.teacherName,
+        substituteTeacher: payload.substituteTeacher.trim(),
+        reason: payload.reason.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      setSubstitutions((prev) => [rec, ...prev]);
+    });
+  }
+
+  function handleCreateHomework(payload: {
+    classBatchId: string;
+    subjectName: string;
+    title: string;
+    description: string;
+    dueDate: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createHomework(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const cls = instituteClasses.find((c) => c.id === payload.classBatchId);
+      if (!cls) throw new Error('Select a class or batch.');
+      const hw: ErpHomeworkRecord = {
+        id: id('hw'),
+        instituteId: activeInstitute.id,
+        sessionLabel: cls.sessionLabel,
+        classBatchId: cls.id,
+        classBatchName: cls.name,
+        subjectName: payload.subjectName,
+        title: payload.title,
+        description: payload.description,
+        dueDate: payload.dueDate,
+        assignedBy: `${role} Desk`,
+        createdAt: new Date().toISOString(),
+      };
+      setHomeworkAssignments((prev) => [hw, ...prev]);
+    });
+  }
+
+  function handleCreateExamTerm(payload: {
+    classBatchId: string;
+    title: string;
+    subjectName: string;
+    examDate: string;
+    maxMarks: number;
+    passMarks: number;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createExamTerm(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const cls = instituteClasses.find((c) => c.id === payload.classBatchId);
+      if (!cls) throw new Error('Select a valid class or batch.');
+      if (payload.passMarks > payload.maxMarks || payload.maxMarks <= 0) {
+        throw new Error('Pass marks must be between 0 and max marks.');
+      }
+      const exam: ErpExamTermRecord = {
+        id: id('exm'),
+        instituteId: activeInstitute.id,
+        sessionLabel: cls.sessionLabel,
+        classBatchId: cls.id,
+        classBatchName: cls.name,
+        title: payload.title,
+        subjectName: payload.subjectName,
+        examDate: payload.examDate,
+        maxMarks: payload.maxMarks,
+        passMarks: payload.passMarks,
+        status: 'draft',
+      };
+      setExamTerms((prev) => [exam, ...prev]);
+    });
+  }
+
+  function handleSaveExamMarks(
+    examTermId: string,
+    entries: Array<{ studentId: string; marksObtained: number | null; isAbsent: boolean; remarks: string }>,
+  ) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.saveExamMarks(activeInstitute.id, examTermId, entries);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const term = instituteExamTerms.find((t) => t.id === examTermId);
+      if (!term) throw new Error('Exam term not found.');
+      const now = new Date().toISOString();
+      const nextRows: ErpExamMarkRecord[] = entries.map((e) => {
+        const stu = instituteStudents.find((st) => st.id === e.studentId);
+        const val = validateExamMarkInput(e.marksObtained, e.isAbsent, term.maxMarks);
+        const existing = instituteExamMarks.find((m) => m.examTermId === term.id && m.studentId === e.studentId);
+        return {
+          id: existing?.id ?? id('mrk'),
+          instituteId: activeInstitute.id,
+          examTermId: term.id,
+          studentId: e.studentId,
+          studentName: stu?.studentName ?? 'Student',
+          admissionNo: stu?.admissionNo ?? 'EY-000',
+          marksObtained: val,
+          isAbsent: e.isAbsent,
+          grade: computeIndianGrade(val, term.maxMarks, term.passMarks, e.isAbsent),
+          remarks: e.remarks,
+          updatedAt: now,
+        };
+      });
+      setExamMarks((prev) => {
+        const filtered = prev.filter(
+          (m) => !(m.examTermId === term.id && entries.some((e) => e.studentId === m.studentId)),
+        );
+        return [...nextRows, ...filtered];
+      });
+    });
+  }
+
+  function handlePublishExam(examTermId: string) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.publishExamResults(activeInstitute.id, examTermId);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      if (instituteExamMarks.filter((m) => m.examTermId === examTermId).length === 0) {
+        throw new Error('Save at least one student mark before publishing results.');
+      }
+      setExamTerms((prev) =>
+        prev.map((t) =>
+          t.id === examTermId
+            ? { ...t, status: 'published', publishedBy: role, publishedAt: new Date().toISOString() }
+            : t,
+        ),
+      );
+    });
+  }
+
+  async function handleDownloadReportCardPdf(studentId: string, examTermId: string) {
+    if (user && serverRbacMode && activeInstitute) {
+      const blob = await tenantApi.downloadReportCardPdf(activeInstitute.id, studentId, examTermId);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `eduyield-report-${examTermId}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const stu = instituteStudents.find((s) => s.id === studentId);
+    const term = instituteExamTerms.find((t) => t.id === examTermId);
+    const mark = instituteExamMarks.find((m) => m.examTermId === examTermId && m.studentId === studentId);
+    if (!stu || !term || !mark) return;
+    const summaryText = [
+      `PROVISIONAL REPORT STATEMENT (${activeInstitute.name})`,
+      `Student: ${stu.studentName} (${stu.admissionNo}) · ${stu.classBatchName}`,
+      `Assessment: ${term.title} — ${term.subjectName}`,
+      `Score: ${mark.isAbsent ? 'ABSENT' : `${mark.marksObtained}/${term.maxMarks}`} · Grade: ${mark.grade}`,
+      `Status: ${term.status.toUpperCase()}`,
+    ].join('\n');
+    const blob = new Blob([summaryText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `provisional-report-${stu.admissionNo}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleCreateStaffLeave(payload: {
+    staffName: string;
+    leaveType: ErpStaffLeaveRecord['leaveType'];
+    startDate: string;
+    endDate: string;
+    reason: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createStaffLeave(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      if (payload.endDate < payload.startDate) throw new Error('Leave end date cannot precede start date.');
+      const lv: ErpStaffLeaveRecord = {
+        id: id('lv'),
+        instituteId: activeInstitute.id,
+        staffName: payload.staffName,
+        staffEmail: 'faculty@demo.example',
+        leaveType: payload.leaveType,
+        startDate: payload.startDate,
+        endDate: payload.endDate,
+        reason: payload.reason,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      };
+      setStaffLeaves((prev) => [lv, ...prev]);
+    });
+  }
+
+  function handleDecideStaffLeave(leaveId: string, status: 'approved' | 'rejected') {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.decideStaffLeave(activeInstitute.id, leaveId, status);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      setStaffLeaves((prev) =>
+        prev.map((l) =>
+          l.id === leaveId ? { ...l, status, reviewedBy: role, reviewedAt: new Date().toISOString() } : l,
+        ),
+      );
+    });
+  }
+
+  function handleCreateBook(payload: { isbn: string; title: string; author: string; category: string; totalCopies: number }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createLibraryBook(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const bk: ErpLibraryBookRecord = {
+        id: id('bk'),
+        instituteId: activeInstitute.id,
+        ...payload,
+        availableCopies: payload.totalCopies,
+      };
+      setLibraryBooks((prev) => [bk, ...prev]);
+    });
+  }
+
+  function handleIssueBook(payload: { bookId: string; studentId: string; dueDate: string }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.issueLibraryBook(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const bk = instituteLibraryBooks.find((b) => b.id === payload.bookId);
+      const stu = instituteStudents.find((s) => s.id === payload.studentId);
+      if (!bk || !stu) throw new Error('Select a valid book and student.');
+      if (bk.availableCopies <= 0) throw new Error(`No available copies remaining for "${bk.title}".`);
+      setLibraryBooks((prev) =>
+        prev.map((b) => (b.id === bk.id ? { ...b, availableCopies: b.availableCopies - 1 } : b)),
+      );
+      setLibraryLoans((prev) => [
+        {
+          id: id('ln'),
+          instituteId: activeInstitute.id,
+          bookId: bk.id,
+          bookTitle: bk.title,
+          borrowerStudentId: stu.id,
+          borrowerName: stu.studentName,
+          issuedDate: indiaDate(),
+          dueDate: payload.dueDate,
+          status: 'issued',
+        },
+        ...prev,
+      ]);
+    });
+  }
+
+  function handleReturnBook(loanId: string) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.returnLibraryBook(activeInstitute.id, loanId);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const ln = instituteLibraryLoans.find((l) => l.id === loanId);
+      if (!ln || ln.status === 'returned') throw new Error('Loan already returned.');
+      setLibraryLoans((prev) =>
+        prev.map((l) => (l.id === loanId ? { ...l, status: 'returned', returnedDate: indiaDate() } : l)),
+      );
+      setLibraryBooks((prev) =>
+        prev.map((b) =>
+          b.id === ln.bookId ? { ...b, availableCopies: Math.min(b.totalCopies, b.availableCopies + 1) } : b,
+        ),
+      );
+    });
+  }
+
+  function handleCreateRoute(payload: {
+    routeCode: string;
+    routeName: string;
+    vehicleNo: string;
+    driverName: string;
+    driverPhone: string;
+    capacity: number;
+    monthlyFeeInr: number;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createTransportRoute(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      setTransportRoutes((prev) => [...prev, { id: id('rt'), instituteId: activeInstitute.id, ...payload }]);
+    });
+  }
+
+  function handleAllocateTransport(payload: { routeId: string; studentId: string; stopName: string }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.allocateTransportStudent(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const rt = instituteTransportRoutes.find((r) => r.id === payload.routeId);
+      const stu = instituteStudents.find((s) => s.id === payload.studentId);
+      if (!rt || !stu) throw new Error('Select a route and student.');
+      const activeAllocs = instituteTransportAllocations.filter((a) => a.status === 'active');
+      if (activeAllocs.some((a) => a.studentId === stu.id)) {
+        throw new Error(`${stu.studentName} already holds an active transport allocation.`);
+      }
+      if (activeAllocs.filter((a) => a.routeId === rt.id).length >= rt.capacity) {
+        throw new Error(`Route ${rt.routeCode} is full (${rt.capacity} seats).`);
+      }
+      setTransportAllocations((prev) => [
+        {
+          id: id('tra'),
+          instituteId: activeInstitute.id,
+          routeId: rt.id,
+          routeCode: rt.routeCode,
+          routeName: rt.routeName,
+          studentId: stu.id,
+          studentName: stu.studentName,
+          stopName: payload.stopName,
+          status: 'active',
+          assignedAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+    });
+  }
+
+  function handleEndTransport(allocationId: string) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.endTransportAllocation(activeInstitute.id, allocationId);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      setTransportAllocations((prev) =>
+        prev.map((a) => (a.id === allocationId ? { ...a, status: 'ended' } : a)),
+      );
+    });
+  }
+
+  async function handleSwitchAcademicSession(sessionLabelOrId: string) {
+    const match = instituteSessions.find((s) => s.id === sessionLabelOrId || s.label === sessionLabelOrId);
+    if (!match) return;
+    if (user && serverRbacMode && activeInstitute) {
+      if (activeMembership && hasRolePermission(activeMembership.role, 'tenant:manage')) {
+        await run(async () => {
+          await tenantApi.activateSession(activeInstitute.id, match.id);
+          await refreshServerWorkspace(activeInstitute.id);
+        });
+        return;
+      }
+      setActiveSessionLabel(match.label);
+      return;
+    }
+    setActiveSessionLabel(match.label);
+    setWorkspaceSessions((prev) =>
+      (prev ?? []).map((s) =>
+        !s.instituteId || s.instituteId === activeInstitute.id ? { ...s, active: s.id === match.id } : s,
+      ),
+    );
+    setNotice(`Switched view to academic session ${match.label}.`);
+  }
+
+  async function handleBulkPromoteStudents(payload: {
+    studentIds: string[];
+    targetClassBatchId: string;
+    targetSessionLabel: string;
+    reason?: string;
+  }): Promise<{ promotedCount: number; skippedCount: number } | null> {
+    let result: { promotedCount: number; skippedCount: number } | null = null;
+    await run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        const res = await tenantApi.bulkPromoteStudents(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        result = { promotedCount: res.promotedCount, skippedCount: res.skippedCount };
+        return;
+      }
+      const cls = instituteClasses.find((c) => c.id === payload.targetClassBatchId);
+      if (!cls) throw new Error('Target class/batch not found.');
+      const targetIds = new Set(payload.studentIds);
+      const candidates = instituteStudents.filter(
+        (s) => targetIds.has(s.id) && (s.status === 'active' || s.status === 'promoted'),
+      );
+      const occupied = instituteStudents.filter(
+        (s) => s.classBatchId === cls.id && (s.status === 'active' || s.status === 'promoted'),
+      ).length;
+      if (occupied + candidates.length > cls.capacity) {
+        throw new Error(`Capacity exceeded for "${cls.name}".`);
+      }
+      const now = new Date().toISOString();
+      const targetSess = payload.targetSessionLabel.trim() || activeSessionLabel;
+      const promotedIds = new Set(candidates.map((c) => c.id));
+      setErpStudents((prev) =>
+        prev.map((s) =>
+          promotedIds.has(s.id)
+            ? { ...s, classBatchId: cls.id, classBatchName: cls.name, sessionLabel: targetSess, status: 'promoted', updatedAt: now }
+            : s,
+        ),
+      );
+      result = {
+        promotedCount: candidates.length,
+        skippedCount: payload.studentIds.length - candidates.length,
+      };
+    });
+    return result;
+  }
+
+  function handleCreateAcademicEvent(payload: {
+    sessionLabel: string;
+    title: string;
+    eventType: AcademicEventType;
+    eventDate: string;
+    endDate?: string;
+    affectsAttendance?: boolean;
+    description?: string;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createAcademicEvent(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const ev: ErpAcademicEventRecord = {
+        id: id('evt'),
+        instituteId: activeInstitute.id,
+        sessionLabel: payload.sessionLabel || activeSessionLabel,
+        title: payload.title.trim(),
+        eventType: payload.eventType,
+        eventDate: payload.eventDate,
+        endDate: payload.endDate || payload.eventDate,
+        affectsAttendance: payload.affectsAttendance ?? payload.eventType === 'Holiday',
+        description: payload.description?.trim() || '',
+        createdBy: role,
+        createdAt: new Date().toISOString(),
+      };
+      setAcademicEvents((prev) => [ev, ...prev]);
+    });
+  }
+
+  function handleCreateExpense(payload: {
+    sessionLabel: string;
+    expenseDate: string;
+    category: ExpenseCategory;
+    vendorName: string;
+    description?: string;
+    amountInr: number;
+    paymentMode: ExpensePaymentMode;
+    autoPost?: boolean;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.createExpense(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const periodKey = payload.expenseDate.slice(0, 7);
+      if (instituteAccountingLocks.some((l) => l.periodKey === periodKey)) {
+        throw new Error(`Accounting period ${periodKey} is locked. Retroactive entries are blocked.`);
+      }
+      const voucher: ErpExpenseRecord = {
+        id: id('exp'),
+        instituteId: activeInstitute.id,
+        sessionLabel: payload.sessionLabel || activeSessionLabel,
+        voucherNo: `VCH-${periodKey.replace('-', '')}-${String(instituteExpenses.length + 1).padStart(4, '0')}`,
+        expenseDate: payload.expenseDate,
+        category: payload.category,
+        vendorName: payload.vendorName,
+        description: payload.description || '',
+        amountPaise: inrToPaise(payload.amountInr),
+        paymentMode: payload.paymentMode,
+        accountCode: payload.category === 'Salaries & Stipends' ? '5010' : '5020',
+        status: payload.autoPost ? 'posted' : 'pending',
+        recordedBy: role,
+        approvedBy: payload.autoPost ? role : undefined,
+        createdAt: new Date().toISOString(),
+      };
+      setExpenses((prev) => [voucher, ...prev]);
+    });
+  }
+
+  function handleDecideExpense(expenseId: string, status: 'approved' | 'posted' | 'rejected') {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.decideExpense(activeInstitute.id, expenseId, status);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const target = instituteExpenses.find((e) => e.id === expenseId);
+      if (target && instituteAccountingLocks.some((l) => l.periodKey === target.expenseDate.slice(0, 7))) {
+        throw new Error('Accounting period is locked.');
+      }
+      setExpenses((prev) =>
+        prev.map((e) =>
+          e.id === expenseId ? { ...e, status, approvedBy: role, approvedAt: new Date().toISOString() } : e,
+        ),
+      );
+    });
+  }
+
+  function handleLockAccountingPeriod(payload: { periodKey: string; note?: string }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.lockAccountingPeriod(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      if (instituteAccountingLocks.some((l) => l.periodKey === payload.periodKey)) return;
+      const lock: ErpAccountingPeriodLockRecord = {
+        id: id('plk'),
+        instituteId: activeInstitute.id,
+        periodKey: payload.periodKey,
+        lockedBy: role,
+        lockedAt: new Date().toISOString(),
+        note: payload.note || 'Monthly close freeze',
+      };
+      setAccountingLocks((prev) => [lock, ...prev]);
+    });
+  }
+
+  function handleUpsertPayrollProfile(payload: {
+    staffName: string;
+    staffEmail: string;
+    designation: string;
+    department?: string;
+    bankAccountMasked?: string;
+    panMasked?: string;
+    basicInr: number;
+    hraInr?: number;
+    allowancesInr?: number;
+    pfDeductionInr?: number;
+    ptDeductionInr?: number;
+    tdsDeductionInr?: number;
+  }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.upsertPayrollProfile(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const email = payload.staffEmail.trim().toLowerCase();
+      const prof: ErpPayrollProfileRecord = {
+        id: id('payp'),
+        instituteId: activeInstitute.id,
+        staffName: payload.staffName.trim(),
+        staffEmail: email,
+        designation: payload.designation.trim(),
+        department: payload.department || 'Academics',
+        bankAccountMasked: payload.bankAccountMasked || '',
+        panMasked: payload.panMasked || '',
+        basicPaise: inrToPaise(payload.basicInr),
+        hraPaise: inrToPaise(payload.hraInr ?? 0),
+        allowancesPaise: inrToPaise(payload.allowancesInr ?? 0),
+        pfDeductionPaise: inrToPaise(payload.pfDeductionInr ?? 0),
+        ptDeductionPaise: inrToPaise(payload.ptDeductionInr ?? 0),
+        tdsDeductionPaise: inrToPaise(payload.tdsDeductionInr ?? 0),
+        active: true,
+        updatedAt: new Date().toISOString(),
+      };
+      setPayrollProfiles((prev) => [prof, ...prev.filter((p) => !(p.instituteId === activeInstitute.id && p.staffEmail === email))]);
+    });
+  }
+
+  function handleGeneratePayrollRun(payload: { monthKey: string; sessionLabel: string; note?: string }) {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.generatePayrollRun(activeInstitute.id, payload);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      const runId = id('prun');
+      const items = institutePayrollProfiles.filter((p) => p.active).map((prof) => {
+        const calc = computePayrollItemAmounts({ profile: prof });
+        return {
+          id: id('pitem'),
+          instituteId: activeInstitute.id,
+          runId,
+          profileId: prof.id,
+          staffName: prof.staffName,
+          designation: prof.designation,
+          basicPaise: calc.basicPaise,
+          hraPaise: calc.hraPaise,
+          allowancesPaise: calc.allowancesPaise,
+          grossPaise: calc.grossPaise,
+          pfDeductionPaise: calc.pfDeductionPaise,
+          ptDeductionPaise: calc.ptDeductionPaise,
+          tdsDeductionPaise: calc.tdsDeductionPaise,
+          leaveDeductionPaise: calc.leaveDeductionPaise,
+          netPayPaise: calc.netPayPaise,
+          payoutStatus: 'pending' as const,
+        };
+      });
+      if (items.length === 0) throw new Error('Add at least one staff compensation profile first.');
+      const totalGrossPaise = items.reduce((s, it) => s + it.grossPaise, 0);
+      const totalNetPaise = items.reduce((s, it) => s + it.netPayPaise, 0);
+      const runRec: ErpPayrollRunRecord = {
+        id: runId,
+        instituteId: activeInstitute.id,
+        monthKey: payload.monthKey,
+        sessionLabel: payload.sessionLabel || activeSessionLabel,
+        status: 'draft',
+        staffCount: items.length,
+        totalGrossPaise,
+        totalDeductionsPaise: totalGrossPaise - totalNetPaise,
+        totalNetPaise,
+        generatedBy: role,
+        createdAt: new Date().toISOString(),
+        note: payload.note || 'Monthly draft payroll run',
+        items,
+      };
+      setPayrollRuns((prev) => [runRec, ...prev.filter((r) => !(r.instituteId === activeInstitute.id && r.monthKey === payload.monthKey))]);
+    });
+  }
+
+  function handleTransitionPayrollRun(runId: string, nextStatus: 'locked' | 'paid_recorded') {
+    return run(async () => {
+      if (user && serverRbacMode && activeInstitute) {
+        await tenantApi.transitionPayrollRunStatus(activeInstitute.id, runId, nextStatus);
+        await refreshServerWorkspace(activeInstitute.id);
+        return;
+      }
+      setPayrollRuns((prev) =>
+        prev.map((r) =>
+          r.id === runId
+            ? {
+                ...r,
+                status: nextStatus,
+                lockedBy: nextStatus === 'locked' ? role : r.lockedBy,
+                lockedAt: nextStatus === 'locked' ? new Date().toISOString() : r.lockedAt,
+                items: nextStatus === 'paid_recorded' ? r.items.map((it) => ({ ...it, payoutStatus: 'paid_recorded' })) : r.items,
+              }
+            : r,
+        ),
+      );
+    });
+  }
+
   function generateFeeReviews() {
     void run(async () => {
       if (user && serverRbacMode && activeInstitute) {
@@ -1593,10 +2911,85 @@ function EduYieldWorkspace() {
     }
   }
 
+  const publicEnquiryMatch = /^\/enquire\/([a-zA-Z0-9._-]+)\/?$/.exec(rawPathname.trim());
+  const publicEnquiryInstituteId = publicEnquiryMatch ? decodeURIComponent(publicEnquiryMatch[1]) : null;
+  if (publicEnquiryInstituteId) {
+    const demoMetaInst = institutes.find((i) => i.id === publicEnquiryInstituteId) || null;
+    return (
+      <Suspense fallback={<div className="min-h-screen flex items-center justify-center bg-[#f6f7f1] text-sm text-slate-600">Loading Admission Form…</div>}>
+        <PublicEnquiryPage
+          instituteId={publicEnquiryInstituteId}
+          demoFallbackMeta={
+            demoMetaInst
+              ? {
+                  id: demoMetaInst.id,
+                  name: demoMetaInst.name,
+                  city: demoMetaInst.city,
+                  segment: demoMetaInst.segment,
+                  branches: [{ id: 'branch-main', name: `${demoMetaInst.city} Main Campus`, city: demoMetaInst.city }],
+                  courses: classesBatches
+                    .filter((c) => c.instituteId === demoMetaInst.id)
+                    .map((c) => ({ id: c.id, name: c.name, batchCode: c.code })),
+                }
+              : null
+          }
+          onDemoSubmit={(payload) => {
+            const digits = normalizeIndianMobile(payload.phone);
+            if (!digits) throw new Error('Enter a valid 10-digit Indian mobile starting 6-9.');
+            const existing = leads.find(
+              (l) => l.instituteId === payload.instituteId && normalizeIndianMobile(l.phone) === digits,
+            );
+            if (existing) {
+              return {
+                ok: true,
+                duplicate: true,
+                reference: existing.id,
+                message: `We already have an active enquiry for ${existing.studentName} on file.`,
+              };
+            }
+            const now = new Date().toISOString();
+            const created: LeadRecord = {
+              id: id('lead'),
+              instituteId: payload.instituteId,
+              studentName: payload.studentName,
+              guardianName: payload.guardianName,
+              phone: `+91 ${digits}`,
+              courseInterest: payload.courseInterest,
+              source: 'Walk-in QR',
+              campaign: 'Public Enquiry Link',
+              stage: 'New',
+              temperature: 'Warm',
+              decisionMaker: 'Parent',
+              assignedTo: 'Counselor Desk',
+              createdAt: now,
+              firstContactedAt: null,
+              responseMinutes: null,
+              demoSlot: null,
+              feeValue: demoMetaInst?.avgAdmissionValue || 48000,
+              lostReason: null,
+              preferredLanguage: payload.preferredLanguage,
+              lastNote: payload.notes || 'Submitted via public admission form.',
+            };
+            setLeads((prev) => [created, ...prev]);
+            setTasks((prev) => [firstCallTask(created), ...prev]);
+            return {
+              ok: true,
+              duplicate: false,
+              reference: created.id,
+              message: `Thank you! Enquiry recorded cleanly for ${demoMetaInst?.name || payload.instituteId}.`,
+            };
+          }}
+          onBackHome={openLanding}
+        />
+      </Suspense>
+    );
+  }
+
   if (!authReady || syncingCloud || (user && !activeInstitute)) {
     return (
-      <div className="ey-onboarding min-h-screen flex items-center justify-center p-6 bg-slate-50">
-        <div className="w-full max-w-md bg-white border rounded-xl p-6 space-y-4"><Brand />
+      <div className="ey-onboarding loop-onboarding min-h-screen flex items-center justify-center p-6">
+        <MotionBackdrop />
+        <div className="relative z-10 w-full max-w-md bg-white border-[1.5px] border-[#1e2220] rounded-xl p-6 space-y-4 shadow-[6px_8px_0_#c6d3b6]"><Brand />
           <h1 className="text-xl font-bold">EduYield workspace</h1>
           {authError && (
             <p role="alert" className="text-red-700 text-sm">
@@ -1723,10 +3116,10 @@ function EduYieldWorkspace() {
   if (!user && showLanding) {
     if (!KNOWN_PUBLIC_PATHS.has(currentPath)) {
       return (
-        <main className="min-h-screen bg-[#F7F8F2] text-slate-900 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-8 space-y-4 text-center shadow-sm">
-            <div className="text-xs font-mono uppercase tracking-wider text-slate-500">HTTP 404</div>
-            <h1 className="text-2xl font-bold text-slate-900">Page Not Found</h1>
+        <main className="loop-site nx-site atlas-site min-h-screen flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-[#fafbf7] border-[1.5px] border-[#1e2220] rounded-2xl p-8 space-y-4 text-center shadow-[7px_9px_0_#c6d3b6]">
+            <div className="motion-side-label mx-auto">HTTP 404</div>
+            <h1 className="text-2xl font-bold text-[#1e2220]">Page Not Found</h1>
             <p className="text-sm text-slate-600 leading-relaxed">
               The requested EduYield URL (<code className="font-mono">{currentPath}</code>) does not match a public page or workspace route.
             </p>
@@ -1734,14 +3127,14 @@ function EduYieldWorkspace() {
               <button
                 type="button"
                 onClick={openLanding}
-                className="px-4 py-2 text-sm font-semibold text-white bg-[#1f5944] rounded-lg hover:bg-[#164232]"
+                className="ey-404-btn px-4 py-2 text-sm font-semibold rounded-full"
               >
                 Back to EduYield Home
               </button>
               <button
                 type="button"
                 onClick={() => openDemo()}
-                className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+                className="px-4 py-2 text-sm font-medium text-[#1e2220] bg-white border border-[#1e2220] rounded-full hover:bg-[#d7fa79]"
               >
                 Explore Demo Workspace
               </button>
@@ -1767,7 +3160,7 @@ function EduYieldWorkspace() {
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'Home';
 
   return (
-    <div className={`ey-app min-h-screen flex text-slate-900 ${activeTab === 'parent' ? 'ey-family-shell' : ''} ${activeTab === 'parent' && user && activeMembership?.role === 'Parent' ? 'ey-guardian-shell' : ''}`}><a className="ey-workspace-skip" href="#workspace-main">Skip to workspace content</a>
+    <div className={`ey-app nx-app loop-app min-h-screen flex text-slate-900 ${activeTab === 'parent' ? 'ey-family-shell' : ''} ${activeTab === 'parent' && user && activeMembership?.role === 'Parent' ? 'ey-guardian-shell' : ''}`}><MotionBackdrop subtle /><a className="ey-workspace-skip" href="#workspace-main">Skip to workspace content</a>
       {/* Desktop Sidebar Navigation */}
       <aside className="ey-sidebar hidden lg:flex lg:flex-col w-64 shrink-0">
         <div className="ey-sidebar-brand h-16 px-5 flex items-center">
@@ -1830,34 +3223,33 @@ function EduYieldWorkspace() {
             const items = group.ids.map(id => visibleNavItems.find(item => item.id === id)).filter((item): item is typeof NAV_ITEMS[number] => Boolean(item));
             if (!items.length) return null;
             return <div className="ey-nav-group" key={group.label}><div className="ey-nav-section">{group.label}</div>{items.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                aria-current={active ? 'page' : undefined}
-                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-                  active ? 'ey-nav-active' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  {item.label}
-                </span>
-                {item.id === 'tasks' && pendingTaskCount > 0 && (
-                  <span
-                    className={`text-xs font-mono-num ${
-                      active ? 'text-emerald-800' : 'text-amber-700 font-semibold'
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${active ? 'ey-nav-active' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                     }`}
-                  >
-                    {pendingTaskCount}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    {item.label}
                   </span>
-                )}
-              </button>
-            );
-          })}</div>; })}
+                  {item.id === 'tasks' && pendingTaskCount > 0 && (
+                    <span
+                      className={`text-xs font-mono-num ${active ? 'text-emerald-800' : 'text-amber-700 font-semibold'
+                        }`}
+                    >
+                      {pendingTaskCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}</div>;
+          })}
         </nav>
 
         <div className="ey-sidebar-note">
@@ -1950,26 +3342,26 @@ function EduYieldWorkspace() {
                 const items = group.ids.map(id => visibleNavItems.find(item => item.id === id)).filter((item): item is typeof NAV_ITEMS[number] => Boolean(item));
                 if (!items.length) return null;
                 return <div className="ey-nav-group" key={group.label}><div className="ey-nav-section">{group.label}</div>{items.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                    aria-current={active ? 'page' : undefined}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg ${
-                      active ? 'ey-nav-active' : 'text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    {item.label}
-                  </button>
-                );
-              })}</div>; })}
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setMobileNavOpen(false);
+                      }}
+                      aria-current={active ? 'page' : undefined}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg ${active ? 'ey-nav-active' : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      {item.label}
+                    </button>
+                  );
+                })}</div>;
+              })}
               {!user && (
                 <button
                   type="button"
@@ -2008,11 +3400,32 @@ function EduYieldWorkspace() {
               <span className="hidden lg:inline text-slate-400">Workspace</span>
               <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
               <span className="font-medium text-slate-900 truncate">{activeNavLabel}</span>
+              <span className="hidden md:inline-flex items-center px-2 py-0.5 text-[10px] font-mono-num font-semibold rounded border border-slate-300 bg-white text-slate-700">
+                {activeInstitute.segment}
+              </span>
+              {instituteSessions.length > 0 ? (
+                <select
+                  aria-label="Active academic session"
+                  value={activeSessionLabel}
+                  onChange={(e) => void handleSwitchAcademicSession(e.target.value)}
+                  className="hidden sm:inline-flex px-2 py-0.5 text-[10px] font-mono-num font-semibold rounded border border-slate-300 bg-white text-slate-800"
+                >
+                  {instituteSessions.map((s) => (
+                    <option key={s.id} value={s.label}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="hidden sm:inline-flex items-center px-2 py-0.5 text-[10px] font-mono-num font-semibold rounded border border-slate-300 bg-white text-slate-700">
+                  {activeSessionLabel}
+                </span>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <button type="button" className="ey-quick-trigger" aria-label="Find a workspace page" onClick={() => { setQuickNavQuery(''); setQuickNavOpen(true); }}><Search className="w-4 h-4"/><span>Find a page</span><kbd>Ctrl K</kbd></button>
+            <button type="button" className="ey-quick-trigger" aria-label="Find a workspace page" onClick={() => { setQuickNavQuery(''); setQuickNavOpen(true); }}><Search className="w-4 h-4" /><span>Find a page</span><kbd>Ctrl K</kbd></button>
             <span className="ey-mode hidden md:inline-flex">
               <i />
               {user ? 'Private pilot' : 'Demo mode'}
@@ -2050,10 +3463,10 @@ function EduYieldWorkspace() {
         <div className="ey-status px-5 py-2 text-xs" role="status">
           {user
             ? activeMembership
-              ? `Signed-in RBAC workspace (${activeMembership.role}) · Manual pilot · No automated outreach or gateway verification.`
+              ? `Signed in as ${activeMembership.role} · Manual pilot · No automated outreach or gateway verification.`
               : 'Private owner workspace · Manual pilot · No automated outreach or gateway verification.'
             : 'You’re exploring a demo. Changes aren’t saved; please use fictional records only.'}
-          {!cloudConfigured && ' Live sign-in is unavailable in this environment.'}
+          {!cloudConfigured && ' Sign-in is not available here.'}
         </div>
         {user && serverRbacMode && accountStatus !== 'active' && (
           <div role="alert" className="bg-amber-50 border-b border-amber-200 px-5 py-2 text-xs text-amber-900 font-medium">
@@ -2081,13 +3494,13 @@ function EduYieldWorkspace() {
 
         {quickNavOpen && <div role="dialog" aria-modal="true" aria-label="Find a workspace page" className="ey-command-backdrop fixed inset-0 z-50 flex items-start justify-center p-4" onClick={() => setQuickNavOpen(false)}>
           <div className="ey-command" onClick={e => e.stopPropagation()}>
-            <div className="ey-command-search"><Search className="w-5 h-5"/><input autoFocus aria-label="Search workspace pages" placeholder="Search pages, fees, tasks…" value={quickNavQuery} onChange={e => setQuickNavQuery(e.target.value)} onKeyDown={e => {
+            <div className="ey-command-search"><Search className="w-5 h-5" /><input autoFocus aria-label="Search workspace pages" placeholder="Search pages, fees, tasks…" value={quickNavQuery} onChange={e => setQuickNavQuery(e.target.value)} onKeyDown={e => {
               if (e.key !== 'Enter') return;
               const match = visibleNavItems.find(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase()));
               if (match) { setActiveTab(match.id); setQuickNavOpen(false); }
-            }}/><button type="button" aria-label="Close page search" onClick={() => setQuickNavOpen(false)}><X className="w-5 h-5"/></button></div>
+            }} /><button type="button" aria-label="Close page search" onClick={() => setQuickNavOpen(false)}><X className="w-5 h-5" /></button></div>
             <p className="ey-command-caption">GO TO A PAGE · only available workspace pages</p>
-            <div className="ey-command-results">{visibleNavItems.filter(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase())).map(item => <button type="button" key={item.id} onClick={() => { setActiveTab(item.id); setQuickNavOpen(false); }}><item.icon className="w-5 h-5"/><span><strong>{item.label}</strong><small>{NAV_HINTS[item.id]}</small></span><ArrowRight className="w-4 h-4"/></button>)}{!visibleNavItems.some(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase())) && <p className="p-4 text-sm text-slate-500">No matching pages. Try “fees” or “tasks”.</p>}</div>
+            <div className="ey-command-results">{visibleNavItems.filter(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase())).map(item => <button type="button" key={item.id} onClick={() => { setActiveTab(item.id); setQuickNavOpen(false); }}><item.icon className="w-5 h-5" /><span><strong>{item.label}</strong><small>{NAV_HINTS[item.id]}</small></span><ArrowRight className="w-4 h-4" /></button>)}{!visibleNavItems.some(item => `${item.label} ${NAV_HINTS[item.id]}`.toLowerCase().includes(quickNavQuery.trim().toLowerCase())) && <p className="p-4 text-sm text-slate-500">No matching pages. Try “fees” or “tasks”.</p>}</div>
             <div className="ey-command-footer">Enter to open first match · Esc to close</div>
           </div>
         </div>}
@@ -2095,206 +3508,377 @@ function EduYieldWorkspace() {
           key={`${activeInstitute.id}:${activeTab}`}
           className="ey-main flex-1 w-full max-w-[1540px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8"
         >
-          <Suspense fallback={<div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500"><span className="ey-loading-dot"/> Loading workspace module…</div>}>
-          {activeTab === 'overview' && (
-            <OverviewView
-              institute={activeInstitute}
-              role={role}
-              leads={instituteLeads}
-              feeAccounts={instituteFees}
-              payments={institutePayments}
-              branches={workspaceBranches}
-              sessions={workspaceSessions}
-              onNavigate={(tab) => { if (visibleNavItems.some(item => item.id === tab)) setActiveTab(tab); }}
-              allowedDestinations={visibleNavItems.map(item => item.id)}
-            />
-          )}
-
-          {activeTab === 'admissions' && (
-            <AdmissionsDeskView
-              instituteId={activeInstitute.id}
-              instituteName={activeInstitute.name}
-              defaultFeeValue={activeInstitute.avgAdmissionValue}
-              branches={workspaceBranches}
-              leads={instituteLeads}
-              onAddLead={handleAddLead}
-              onAdvanceLeadStage={handleAdvanceLeadStage}
-              onSelectLead={(lead) => {
-                setSelectedFeeId(null);
-                setSelectedLeadId(lead.id);
-              }}
-              onTriggerReactivation={(count) => {
-                appendAudit({
-                  instituteId: activeInstitute.id,
-                  entityId: instituteLeads[0]?.id || 'campaign',
-                  entityType: 'lead',
-                  channel: 'WhatsApp',
-                  actor: `${role} Desk`,
-                  outcome: 'Reactivation reviewed',
-                  summary: `Reviewed ${count} cold/nurture leads for manual follow-up; no messages sent.`,
-                });
-              }}
-              onConvertToFeeAccount={handleConvertLeadToFee}
-              onBulkAssign={handleBulkAssignLeads}
-              getLastError={() => lastErrorRef.current}
-            />
-          )}
-
-          {activeTab === 'fees' && (
-            <FeeDeskView
-              instituteId={activeInstitute.id}
-              instituteName={activeInstitute.name}
-              branches={workspaceBranches}
-              accounts={instituteFees}
-              payments={institutePayments}
-              prefillLead={feeLeadPrefill}
-              onClearPrefill={() => setFeeLeadPrefill(null)}
-              onRecordPayment={handleRecordPayment}
-              onLogPromise={handleLogPromise}
-              onToggleHold={handleToggleHold}
-              onAddAccount={handleAddFeeAccount}
-              onApplyConcession={handleApplyConcession}
-              onUpdateReconciliation={handleUpdateReconciliation}
-              onSelectAccount={(acc) => {
-                setSelectedLeadId(null);
-                setSelectedFeeId(acc.id);
-              }}
-              onRecordRefund={handleRecordRefund}
-              parentRequests={parentRequests}
-              onResolveParentRequest={handleResolveParentRequest}
-              onSaveInstallmentPlan={handleSaveInstallmentPlan}
-              onInitiatePaymentIntent={handleInitiatePaymentIntent}
-              getLastError={() => lastErrorRef.current}
-            />
-          )}
-
-          {activeTab === 'tasks' && (
-            <TaskQueueView
-              onGenerateReviews={generateFeeReviews}
-              instituteName={activeInstitute.name}
-              tasks={instituteTasks}
-              shiftHandovers={interactions.filter(
-                (i) =>
-                  i.instituteId === activeInstitute.id &&
-                  (i.entityId === 'shift-handover' || i.outcome === 'Shift Handover'),
+          {inviteTokenInput && (!user || serverApiReachable) && (
+            <div role="status" className="mb-5 p-3.5 rounded-xl border-[1.5px] border-[#1e2220] bg-[#c8fb73]/40 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span>
+                <strong>Invitation Token Ready:</strong>{' '}
+                {user
+                  ? 'Click Accept Invitation to join this workspace.'
+                  : 'Sign in with your invited email address to join the workspace.'}
+              </span>
+              {user ? (
+                <button
+                  type="button"
+                  disabled={acceptingInvite}
+                  onClick={(e) => void handleAcceptInviteOnboard(e as unknown as React.FormEvent)}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#0F4C3A] text-white font-semibold"
+                >
+                  {acceptingInvite ? 'Accepting…' : 'Accept Invitation'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleSignIn()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#0F4C3A] text-white font-semibold"
+                >
+                  Sign in to Accept
+                </button>
               )}
-              onCompleteTask={handleCompleteTask}
-              onCreateTask={handleCreateTask}
-              onLogShiftHandover={(summary) =>
-                run(async () => {
+            </div>
+          )}
+          <Suspense fallback={<div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500"><span className="ey-loading-dot" /> Loading workspace module…</div>}>
+            {activeTab === 'overview' && (
+              <OperationsHome
+                institute={activeInstitute}
+                leads={instituteLeads}
+                fees={instituteFees}
+                tasks={instituteTasks}
+                allowed={visibleNavItems.map(item => item.id)}
+                activeSessionLabel={activeSessionLabel}
+                students={instituteStudents}
+                classesBatches={instituteClasses}
+                attendanceSessions={instituteAttendance}
+                timetableSlots={instituteTimetable}
+                examTerms={instituteExamTerms}
+                staffLeaves={instituteLeaves}
+                academicEvents={instituteAcademicEvents}
+                onboardingProgress={{
+                  completed:
+                    Number(instituteClasses.length > 0) +
+                    Number(instituteStudents.length > 0) +
+                    Number(instituteAcademicEvents.length > 0) +
+                    Number(instituteFees.length > 0),
+                  total: 4,
+                }}
+                onNavigate={tab => { if (visibleNavItems.some(item => item.id === tab)) setActiveTab(tab); }}
+                onTask={id => { if (visibleNavItems.some(item => item.id === 'tasks')) { setTaskFocus({ id, instituteId: activeInstitute.id }); setActiveTab('tasks'); } }}
+              />
+            )}
+            {activeTab === 'reports' && (
+              <OverviewView reportsOnly
+                institute={activeInstitute}
+                role={role}
+                leads={instituteLeads}
+                feeAccounts={instituteFees}
+                payments={institutePayments}
+                branches={workspaceBranches}
+                sessions={workspaceSessions}
+                onNavigate={(tab) => { if (visibleNavItems.some(item => item.id === tab)) setActiveTab(tab); }}
+                allowedDestinations={visibleNavItems.map(item => item.id)}
+              />
+            )}
+
+            {activeTab === 'admissions' && (
+              <AdmissionsDeskView
+                instituteId={activeInstitute.id}
+                instituteName={activeInstitute.name}
+                defaultFeeValue={activeInstitute.avgAdmissionValue}
+                branches={workspaceBranches}
+                leads={instituteLeads}
+                onOpenPublicEnquiry={openPublicEnquiry}
+                onAddLead={handleAddLead}
+                onAdvanceLeadStage={handleAdvanceLeadStage}
+                onSelectLead={(lead) => {
+                  setSelectedFeeId(null);
+                  setSelectedLeadId(lead.id);
+                }}
+                onTriggerReactivation={(count) => {
+                  appendAudit({
+                    instituteId: activeInstitute.id,
+                    entityId: instituteLeads[0]?.id || 'campaign',
+                    entityType: 'lead',
+                    channel: 'WhatsApp',
+                    actor: `${role} Desk`,
+                    outcome: 'Reactivation reviewed',
+                    summary: `Reviewed ${count} cold/nurture leads for manual follow-up; no messages sent.`,
+                  });
+                }}
+                onConvertToFeeAccount={handleConvertLeadToFee}
+                onEnrollLeadToStudent={handleEnrollLeadToStudent}
+                onBulkAssign={handleBulkAssignLeads}
+                getLastError={() => lastErrorRef.current}
+              />
+            )}
+
+            {activeTab === 'students' && (
+              <StudentsView
+                instituteId={activeInstitute.id}
+                instituteSegment={activeInstitute.segment}
+                activeSessionLabel={activeSessionLabel}
+                sessions={instituteSessions}
+                classesBatches={instituteClasses}
+                students={instituteStudents}
+                feeAccounts={instituteFees}
+                attendanceSessions={instituteAttendance}
+                examTerms={instituteExamTerms}
+                examMarks={instituteExamMarks}
+                canWrite={!user || !activeMembership || hasRolePermission(activeMembership.role, 'students:write')}
+                canPromote={!user || !activeMembership || hasRolePermission(activeMembership.role, 'students:promote')}
+                onCreateClassBatch={handleCreateClassBatch}
+                onCreateStudent={handleCreateStudent}
+                onUpdateStudentStatus={handleUpdateStudentStatus}
+                onBulkPromoteStudents={handleBulkPromoteStudents}
+                getLastError={() => lastErrorRef.current}
+              />
+            )}
+
+            {activeTab === 'academics' && (
+              <AcademicsView
+                instituteSegment={activeInstitute.segment}
+                activeSessionLabel={activeSessionLabel}
+                classesBatches={instituteClasses}
+                students={instituteStudents}
+                attendanceSessions={instituteAttendance}
+                timetableSlots={instituteTimetable}
+                substitutions={instituteSubstitutions}
+                homework={instituteHomework}
+                examTerms={instituteExamTerms}
+                examMarks={instituteExamMarks}
+                academicEvents={instituteAcademicEvents}
+                canMarkAttendance={!user || !activeMembership || hasRolePermission(activeMembership.role, 'attendance:mark')}
+                canWriteAcademics={!user || !activeMembership || hasRolePermission(activeMembership.role, 'academics:write')}
+                canEnterMarks={!user || !activeMembership || hasRolePermission(activeMembership.role, 'exams:marks_entry')}
+                canPublishExams={!user || !activeMembership ? role === 'Owner' || role === 'Principal' : hasRolePermission(activeMembership.role, 'exams:publish')}
+                onSaveAttendance={handleSaveAttendance}
+                onCreateTimetableSlot={handleCreateTimetableSlot}
+                onAssignSubstitution={handleAssignSubstitution}
+                onCreateHomework={handleCreateHomework}
+                onCreateExamTerm={handleCreateExamTerm}
+                onSaveExamMarks={handleSaveExamMarks}
+                onPublishExam={handlePublishExam}
+                onCreateAcademicEvent={handleCreateAcademicEvent}
+                onDownloadReportCardPdf={handleDownloadReportCardPdf}
+                getLastError={() => lastErrorRef.current}
+              />
+            )}
+
+            {activeTab === 'operations' && (
+              <OperationsView
+                students={instituteStudents}
+                staffLeaves={instituteLeaves}
+                libraryBooks={instituteLibraryBooks}
+                libraryLoans={instituteLibraryLoans}
+                transportRoutes={instituteTransportRoutes}
+                transportAllocations={instituteTransportAllocations}
+                activeSessionLabel={activeSessionLabel}
+                expenses={instituteExpenses}
+                periodLocks={instituteAccountingLocks}
+                trialBalance={instituteTrialBalance}
+                payrollProfiles={institutePayrollProfiles}
+                payrollRuns={institutePayrollRuns}
+                canWrite={!user || !activeMembership || hasRolePermission(activeMembership.role, 'operations:write')}
+                canApproveLeaves={!user || !activeMembership ? role === 'Owner' || role === 'Principal' : hasRolePermission(activeMembership.role, 'tenant:manage')}
+                canViewAccounting={!user || !activeMembership ? (role === 'Owner' || role === 'Principal' || role === 'Accountant') : hasRolePermission(activeMembership.role, 'accounting:view')}
+                canWriteAccounting={!user || !activeMembership ? (role === 'Owner' || role === 'Principal' || role === 'Accountant') : hasRolePermission(activeMembership.role, 'accounting:write')}
+                canLockAccounting={!user || !activeMembership ? (role === 'Owner' || role === 'Principal') : hasRolePermission(activeMembership.role, 'accounting:lock')}
+                canViewPayroll={!user || !activeMembership ? (role === 'Owner' || role === 'Principal' || role === 'Accountant') : hasRolePermission(activeMembership.role, 'payroll:view')}
+                canManagePayroll={!user || !activeMembership ? (role === 'Owner' || role === 'Principal' || role === 'Accountant') : hasRolePermission(activeMembership.role, 'payroll:manage')}
+                onCreateLeave={handleCreateStaffLeave}
+                onDecideLeave={handleDecideStaffLeave}
+                onCreateBook={handleCreateBook}
+                onIssueBook={handleIssueBook}
+                onReturnBook={handleReturnBook}
+                onCreateRoute={handleCreateRoute}
+                onAllocateTransport={handleAllocateTransport}
+                onEndTransport={handleEndTransport}
+                onCreateExpense={handleCreateExpense}
+                onDecideExpense={handleDecideExpense}
+                onLockAccountingPeriod={handleLockAccountingPeriod}
+                onUpsertPayrollProfile={handleUpsertPayrollProfile}
+                onGeneratePayrollRun={handleGeneratePayrollRun}
+                onTransitionPayrollRun={handleTransitionPayrollRun}
+                getLastError={() => lastErrorRef.current}
+              />
+            )}
+
+            {activeTab === 'fees' && (
+              <FeeDeskView
+                instituteId={activeInstitute.id}
+                instituteName={activeInstitute.name}
+                branches={workspaceBranches}
+                accounts={instituteFees}
+                payments={institutePayments}
+                prefillLead={feeLeadPrefill}
+                onClearPrefill={() => setFeeLeadPrefill(null)}
+                onRecordPayment={handleRecordPayment}
+                onLogPromise={handleLogPromise}
+                onToggleHold={handleToggleHold}
+                onAddAccount={handleAddFeeAccount}
+                onApplyConcession={handleApplyConcession}
+                onUpdateReconciliation={handleUpdateReconciliation}
+                onSelectAccount={(acc) => {
+                  setSelectedLeadId(null);
+                  setSelectedFeeId(acc.id);
+                }}
+                onRecordRefund={handleRecordRefund}
+                onDownloadReceiptPdf={user && serverRbacMode ? handleDownloadFeeReceiptPdf : undefined}
+                parentRequests={parentRequests}
+                onResolveParentRequest={handleResolveParentRequest}
+                onSaveInstallmentPlan={handleSaveInstallmentPlan}
+                onInitiatePaymentIntent={handleInitiatePaymentIntent}
+                getLastError={() => lastErrorRef.current}
+              />
+            )}
+
+            {activeTab === 'tasks' && (
+              <TaskQueueView
+                initialTaskId={taskFocus?.instituteId === activeInstitute.id ? taskFocus.id : undefined}
+                onGenerateReviews={generateFeeReviews}
+                instituteName={activeInstitute.name}
+                tasks={instituteTasks}
+                shiftHandovers={interactions.filter(
+                  (i) =>
+                    i.instituteId === activeInstitute.id &&
+                    (i.entityId === 'shift-handover' || i.outcome === 'Shift Handover'),
+                )}
+                onCompleteTask={handleCompleteTask}
+                onCreateTask={handleCreateTask}
+                onLogShiftHandover={(summary) =>
+                  run(async () => {
+                    if (user && serverRbacMode && activeInstitute) {
+                      await tenantApi.logShiftHandover(activeInstitute.id, summary);
+                      await refreshServerWorkspace(activeInstitute.id);
+                      return;
+                    }
+                    const record: TimelineInteraction = {
+                      ...auditRecord({
+                        instituteId: activeInstitute.id,
+                        entityId: 'shift-handover',
+                        entityType: 'lead',
+                        channel: 'Audit',
+                        outcome: 'Shift Handover',
+                        summary,
+                      }),
+                      actor: `${activeMembership?.role ?? role}`,
+                    };
+                    await save([create('interactions', record)], () =>
+                      setInteractions((prev) => [record, ...prev]),
+                    );
+                  })
+                }
+              />
+            )}
+
+            {activeTab === 'playbooks' && (
+              <PlaybooksAiView
+                instituteName={activeInstitute.name}
+                instituteId={activeInstitute.id}
+                isServerRbac={Boolean(user && serverRbacMode)}
+                leads={instituteLeads}
+                feeAccounts={instituteFees}
+                onRefreshWorkspace={() => refreshServerWorkspace(activeInstitute.id)}
+              />
+            )}
+
+            {activeTab === 'audit' && (
+              <AuditImportView
+                isDemo={!user}
+                isServerRbac={Boolean(user && serverRbacMode)}
+                instituteId={activeInstitute.id}
+                instituteName={activeInstitute.name}
+                avgAdmissionValue={activeInstitute.avgAdmissionValue}
+                existingLeadPhones={instituteLeads.map((l) => l.phone)}
+                existingFeePhones={instituteFees.map((f) =>
+                  feeImportKey(f.phone, f.studentName, f.classBatch, f.dueDate),
+                )}
+                onImportLeads={handleImportLeads}
+                onImportFees={handleImportFees}
+                onBatchCsvImport={user && serverRbacMode ? handleBatchCsvImport : undefined}
+                onRefreshWorkspace={user && serverRbacMode ? () => refreshServerWorkspace(activeInstitute.id) : undefined}
+              />
+            )}
+
+            {activeTab === 'governance' && (
+              <GovernanceView
+                institute={activeInstitute}
+                isDemo={!user}
+                leads={instituteLeads}
+                feeAccounts={instituteFees}
+                receiptCount={institutePayments.length}
+                moduleEntitlements={moduleEntitlements}
+                onUpdateInstituteSettings={handleUpdateInstituteSettings}
+              />
+            )}
+
+            {activeTab === 'parent' && (
+              <ParentPortalView
+                instituteId={activeInstitute.id}
+                instituteName={activeInstitute.name}
+                isDemo={!user}
+                isServerRbac={Boolean(user && serverRbacMode)}
+                canUseParentApi={Boolean(
+                  user &&
+                    serverRbacMode &&
+                    activeMembership &&
+                    hasRolePermission(activeMembership.role, 'parent:self_view'),
+                )}
+                canViewInstallments={Boolean(
+                  user &&
+                    serverRbacMode &&
+                    activeMembership &&
+                    hasRolePermission(activeMembership.role, 'fees:view'),
+                )}
+                accounts={instituteFees}
+                payments={institutePayments}
+                persistedRequests={parentRequests}
+                demoInstallmentPlans={demoInstallmentPlans}
+                erpStudents={instituteStudents}
+                attendanceSessions={instituteAttendance}
+                timetableSlots={instituteTimetable}
+                homework={instituteHomework}
+                examTerms={instituteExamTerms}
+                examMarks={instituteExamMarks}
+                academicEvents={instituteAcademicEvents}
+                onSubmitParentRequest={(acc, type, message) => {
                   if (user && serverRbacMode && activeInstitute) {
-                    await tenantApi.logShiftHandover(activeInstitute.id, summary);
-                    await refreshServerWorkspace(activeInstitute.id);
-                    return;
-                  }
-                  const record: TimelineInteraction = {
-                    ...auditRecord({
+                    void run(async () => {
+                      await tenantApi.submitParentRequest(activeInstitute.id, {
+                        studentAccountId: acc.id,
+                        type,
+                        message,
+                      });
+                      await refreshServerWorkspace(activeInstitute.id);
+                    });
+                  } else {
+                    const cleanMsg = message.trim().slice(0, 600);
+                    const createdReq: ParentSupportRequest = {
+                      id: id('preq'),
                       instituteId: activeInstitute.id,
-                      entityId: 'shift-handover',
-                      entityType: 'lead',
-                      channel: 'Audit',
-                      outcome: 'Shift Handover',
-                      summary,
-                    }),
-                    actor: `${activeMembership?.role ?? role}`,
-                  };
-                  await save([create('interactions', record)], () =>
-                    setInteractions((prev) => [record, ...prev]),
-                  );
-                })
-              }
-            />
-          )}
-
-          {activeTab === 'playbooks' && (
-            <PlaybooksAiView
-              instituteName={activeInstitute.name}
-              instituteId={activeInstitute.id}
-              isServerRbac={Boolean(user && serverRbacMode)}
-              leads={instituteLeads}
-              feeAccounts={instituteFees}
-              onRefreshWorkspace={() => refreshServerWorkspace(activeInstitute.id)}
-            />
-          )}
-
-          {activeTab === 'audit' && (
-            <AuditImportView
-              isDemo={!user}
-              isServerRbac={Boolean(user && serverRbacMode)}
-              instituteId={activeInstitute.id}
-              instituteName={activeInstitute.name}
-              avgAdmissionValue={activeInstitute.avgAdmissionValue}
-              existingLeadPhones={instituteLeads.map((l) => l.phone)}
-              existingFeePhones={instituteFees.map((f) =>
-                feeImportKey(f.phone, f.studentName, f.classBatch, f.dueDate),
-              )}
-              onImportLeads={handleImportLeads}
-              onImportFees={handleImportFees}
-              onBatchCsvImport={user && serverRbacMode ? handleBatchCsvImport : undefined}
-              onRefreshWorkspace={user && serverRbacMode ? () => refreshServerWorkspace(activeInstitute.id) : undefined}
-            />
-          )}
-
-          {activeTab === 'governance' && (
-            <GovernanceView
-              institute={activeInstitute}
-              isDemo={!user}
-              leads={instituteLeads}
-              feeAccounts={instituteFees}
-              receiptCount={institutePayments.length}
-            />
-          )}
-
-          {activeTab === 'parent' && (
-            <ParentPortalView
-              instituteId={activeInstitute.id}
-              instituteName={activeInstitute.name}
-              isDemo={!user}
-              isServerRbac={Boolean(user && serverRbacMode)}
-              accounts={instituteFees}
-              payments={institutePayments}
-              persistedRequests={parentRequests}
-              demoInstallmentPlans={demoInstallmentPlans}
-              onSubmitParentRequest={(acc, type, message) => {
-                if (user && serverRbacMode && activeInstitute) {
-                  void run(async () => {
-                    await tenantApi.submitParentRequest(activeInstitute.id, {
                       studentAccountId: acc.id,
                       type,
-                      message,
-                    });
-                    await refreshServerWorkspace(activeInstitute.id);
-                  });
-                } else {
-                  const cleanMsg = message.trim().slice(0, 600);
-                  const createdReq: ParentSupportRequest = {
-                    id: id('preq'),
-                    instituteId: activeInstitute.id,
-                    studentAccountId: acc.id,
-                    type,
-                    message: cleanMsg,
-                    status: 'open',
-                    createdAt: new Date().toISOString(),
-                    createdBy: acc.guardianName,
-                  };
-                  setParentRequests((prev) => [createdReq, ...prev]);
-                  if (type === 'dispute' && !acc.holdSensitive) {
-                    void handleToggleHold(acc.id, true, `Guardian dispute via portal: ${cleanMsg}`);
-                  } else {
-                    appendAudit({
-                      instituteId: activeInstitute.id,
-                      entityId: acc.id,
-                      entityType: 'fee',
-                      channel: 'Audit',
-                      actor: acc.guardianName,
-                      outcome: `Parent portal ${type}`,
-                      summary: cleanMsg,
-                    });
+                      message: cleanMsg,
+                      status: 'open',
+                      createdAt: new Date().toISOString(),
+                      createdBy: acc.guardianName,
+                    };
+                    setParentRequests((prev) => [createdReq, ...prev]);
+                    if (type === 'dispute' && !acc.holdSensitive) {
+                      void handleToggleHold(acc.id, true, `Guardian dispute via portal: ${cleanMsg}`);
+                    } else {
+                      appendAudit({
+                        instituteId: activeInstitute.id,
+                        entityId: acc.id,
+                        entityType: 'fee',
+                        channel: 'Audit',
+                        actor: acc.guardianName,
+                        outcome: `Parent portal ${type}`,
+                        summary: cleanMsg,
+                      });
+                    }
                   }
-                }
-              }}
-            />
-          )}
+                }}
+              />
+            )}
           </Suspense>
         </main>
       </div>

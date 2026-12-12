@@ -3,6 +3,9 @@
 @import './workspace.css';
 @import './design-system.css';
 @import './studio.css';
+@import './atlas.css';
+@import './next.css';
+@import './motion-edition.css';
 
 @layer base {
   :root {

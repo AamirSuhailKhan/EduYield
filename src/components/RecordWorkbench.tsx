@@ -1,0 +1,7 @@
+import React, {useState} from 'react';
+import {ChevronRight, Inbox} from 'lucide-react';
+export function RecordWorkbench<T extends {id:string;studentName:string}>({records,caption,summary,detail}:{records:T[];caption:string;summary:(record:T)=>{sub:string;status:string};detail:(record:T)=>React.ReactNode}){
+ const [selected,setSelected]=useState<string|null>(null);
+ const record=records.find(r=>r.id===selected)??records[0];
+ return <div className="nx-workbench"><section className="nx-record-list" aria-label={caption}><header><b>{caption}</b><small>{records.length} records</small></header><div>{records.length?records.map(r=>{const meta=summary(r);return <button key={r.id} type="button" aria-pressed={record?.id===r.id} onClick={()=>{setSelected(r.id);if(window.matchMedia('(max-width:700px)').matches)requestAnimationFrame(()=>document.getElementById('nx-record-detail')?.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'}));}}><span className="nx-initial">{r.studentName.slice(0,1).toUpperCase()}</span><span><b>{r.studentName}</b><small>{meta.sub}</small><em>{meta.status}</em></span><ChevronRight size={16}/></button>}):<div className="nx-empty"><Inbox size={24}/><b>No matching records</b><span>Try adjusting the filters.</span></div>}</div></section><section id="nx-record-detail" className="nx-record-detail" aria-label="Selected record">{record?detail(record):<div className="nx-empty"><Inbox size={32}/><b>Select a record to begin</b></div>}</section></div>;
+}

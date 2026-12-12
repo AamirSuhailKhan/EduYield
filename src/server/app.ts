@@ -38,7 +38,13 @@ import {
   type LaunchGateStatus,
 } from '../utils/launchGateRegistry.ts';
 import { InMemoryDurableJobQueue, type DurableJobQueueBackend } from '../utils/durableJobQueue.ts';
-import { computeB2bGstQuoteDesignOnly, OfficialReceiptPdfRenderer } from '../utils/pdfReceipt.ts';
+import {
+  buildProvisionalReportCardPdfBuffer,
+  computeB2bGstQuoteDesignOnly,
+  OfficialReceiptPdfRenderer,
+} from '../utils/pdfReceipt.ts';
+import type { AttendanceStatus, DayOfWeek, ErpStudentStatus } from '../utils/erpEngine.ts';
+import type { AcademicEventType, ExpenseCategory, ExpensePaymentMode } from '../utils/accountingPayrollEngine.ts';
 import { asPaise } from '../utils/pilotSafety.ts';
 import {
   authorizeTenantAction,
@@ -92,6 +98,7 @@ export interface AppOptions {
   authEmulatorOrigin?: string;
   storageBackend?: 'postgres' | 'file' | 'memory';
   sentryDsn?: string;
+  readinessCheck?: () => Promise<void>;
 }
 
 export function logSafeError(context: string, detail?: unknown) {
@@ -327,6 +334,33 @@ export function createApp(options: AppOptions = {}) {
       aiEnabled: aiEnabled(),
       paymentWebhooksEnabled: webhooksEnabled(),
     });
+  });
+
+  app.get('/api/ready', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!options.readinessCheck) {
+      res.json({
+        ok: true,
+        database: storageBackend,
+        mode: persistenceMode,
+      });
+      return;
+    }
+    try {
+      await options.readinessCheck();
+      res.json({
+        ok: true,
+        database: 'connected',
+        storageBackend,
+      });
+    } catch (err) {
+      logSafeError('readiness_probe', err);
+      res.status(503).json({
+        ok: false,
+        database: 'unavailable',
+        error: 'Database readiness check failed.',
+      });
+    }
   });
 
   function resolveSafeOrigin(req: express.Request): string {
@@ -577,6 +611,127 @@ export function createApp(options: AppOptions = {}) {
     }
   });
 
+  // Public Institution Admission Enquiry Page & Lead Capture (Zero auth required; strictly rate-limited & tenant-checked)
+  app.get('/api/public/enquire/:instituteId', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const instituteId = cleanString(req.params.instituteId, 128);
+    const inst = store.getInstitute(instituteId);
+    if (!inst || store.getInstituteStatus(instituteId) !== 'active') {
+      res.status(404).json({ error: 'Public enquiry form not available for this institute.' });
+      return;
+    }
+    res.json({
+      institute: {
+        id: inst.id,
+        name: inst.name,
+        city: inst.city,
+        segment: inst.segment,
+      },
+      branches: store.listBranches(instituteId).map((b) => ({ id: b.id, name: b.name, city: b.city })),
+      courses: store.listCourses(instituteId).map((c) => ({ id: c.id, name: c.name, batchCode: c.batchCode })),
+    });
+  });
+
+  app.post('/api/public/enquire/:instituteId', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const instituteId = cleanString(req.params.instituteId, 128);
+    const inst = store.getInstitute(instituteId);
+    if (!inst || store.getInstituteStatus(instituteId) !== 'active') {
+      res.status(404).json({ error: 'Public enquiry form not available for this institute.' });
+      return;
+    }
+    if (cleanString(req.body?.websiteUrl, 80)) {
+      res.status(400).json({ error: 'Invalid enquiry payload.' });
+      return;
+    }
+    const ok = await enforceRateLimit(res, {
+      scope: 'public_enquire',
+      key: `${req.ip || 'unknown'}:${instituteId}`,
+      windowMs: 600000,
+      max: 10,
+      failClosed: true,
+      message: 'Too many enquiries submitted recently. Please retry in a few minutes.',
+    });
+    if (!ok) return;
+
+    const captcha = await verifyPublicTurnstileToken({
+      token: typeof req.body?.captchaToken === 'string' ? req.body.captchaToken : undefined,
+      remoteIp: req.ip,
+    });
+    if (!captcha.ok) {
+      res.status(400).json({ error: captcha.reason || 'Anti-spam check failed.' });
+      return;
+    }
+
+    const preferredLanguage = (['English', 'Hindi', 'Hinglish'].includes(String(req.body?.preferredLanguage))
+      ? req.body.preferredLanguage
+      : 'English') as 'English' | 'Hindi' | 'Hinglish';
+    const requestedBranchId = cleanString(req.body?.branchId, 128);
+    const validBranch = requestedBranchId
+      ? store.listBranches(instituteId).find((b) => b.id === requestedBranchId)?.id
+      : store.listBranches(instituteId)[0]?.id;
+
+    try {
+      const lead = store.addLead(
+        {
+          instituteId,
+          ...(validBranch ? { branchId: validBranch } : {}),
+          studentName: cleanString(req.body?.studentName, 120),
+          guardianName: cleanString(req.body?.guardianName, 120),
+          phone: cleanString(req.body?.phone, 24),
+          courseInterest: cleanString(req.body?.courseInterest, 100) || 'General Admission',
+          source: 'Walk-in QR',
+          campaign: 'Public Admission Form',
+          stage: 'New',
+          temperature: 'Warm',
+          decisionMaker: 'Parent',
+          assignedTo: 'Counselor Desk',
+          firstContactedAt: null,
+          responseMinutes: null,
+          demoSlot: null,
+          feeValue: inst.avgAdmissionValue || 45000,
+          lostReason: null,
+          preferredLanguage,
+          lastNote: cleanString(req.body?.notes, 500) || 'Submitted via public admission enquiry link.',
+        },
+        'public:enquiry_form',
+        'Public Form',
+        { allowDuplicate: false },
+      );
+      res.status(201).json({
+        ok: true,
+        duplicate: false,
+        reference: lead.id,
+        message: `Thank you! Admission enquiry recorded cleanly for ${inst.name}.`,
+      });
+    } catch (err) {
+      if (err instanceof DuplicateLeadError) {
+        try {
+          store.addInteractionNote({
+            instituteId,
+            entityId: err.existingLeadId,
+            entityType: 'lead',
+            channel: 'Audit',
+            outcome: 'Follow-up inquiry received',
+            summary: `Parent re-submitted enquiry via public form: ${cleanString(req.body?.notes, 200) || 'Requested callback'}.`,
+            actorUserId: 'public:enquiry_form',
+            actorRole: 'Public Form',
+          });
+        } catch {
+          // Ignore follow-up note failures cleanly
+        }
+        res.status(200).json({
+          ok: true,
+          duplicate: true,
+          reference: err.existingLeadId,
+          message: `We already have an active enquiry for this mobile number with ${inst.name} — our counsellor will follow up shortly.`,
+        });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit enquiry.' });
+    }
+  });
+
   // --- Super Administrator Cross-Tenant Health Routes (MFA Verified + Explicit Allowlist Required) ---
   const superAdminSet = new Set(
     (
@@ -765,9 +920,13 @@ export function createApp(options: AppOptions = {}) {
     const canViewLeads = hasRolePermission(membership.role, 'leads:view');
     const canViewFees = hasRolePermission(membership.role, 'fees:view');
     const canWorkTasks = hasRolePermission(membership.role, 'tasks:work');
+    const canViewStudents = hasRolePermission(membership.role, 'students:view');
+    const canViewAcademics = hasRolePermission(membership.role, 'academics:view');
+    const canViewOperations = hasRolePermission(membership.role, 'operations:view');
     const isParent = membership.role === 'Parent';
     const linkedStudentIds = membership.linkedStudentIds ?? [];
     const scopedBranches = membership.branchIds.length > 0 ? membership.branchIds : undefined;
+    const moduleEntitlements = store.getModuleEntitlements(instituteId);
 
     const leads = canViewLeads ? store.listLeads(instituteId, scopedBranches) : [];
     const feeAccounts = canViewFees
@@ -802,10 +961,13 @@ export function createApp(options: AppOptions = {}) {
         ? store.listRefunds(instituteId).filter((r) => linkedStudentIds.includes(r.accountId))
         : [];
 
+    const parentAcademics = isParent ? store.getParentAcademicView(instituteId, linkedStudentIds) : null;
+
     res.json({
       institute,
       accountStatus: store.getInstituteStatus(instituteId),
       membership,
+      moduleEntitlements,
       branches: isParent ? [] : store.listBranches(instituteId),
       sessions: isParent ? [] : store.listSessions(instituteId),
       leads,
@@ -815,6 +977,48 @@ export function createApp(options: AppOptions = {}) {
       payments,
       parentRequests,
       refunds,
+      classesBatches:
+        isParent ? [] : canViewAcademics || canViewStudents ? store.listClassesBatches(instituteId, scopedBranches) : [],
+      erpStudents:
+        isParent ? parentAcademics?.students ?? [] : canViewStudents ? store.listStudents(instituteId, scopedBranches) : [],
+      attendanceSessions: isParent ? [] : canViewAcademics ? store.listAttendanceSessions(instituteId, scopedBranches) : [],
+      timetableSlots: isParent ? parentAcademics?.timetableSlots ?? [] : canViewAcademics ? store.listTimetableSlots(instituteId) : [],
+      substitutions: isParent ? [] : canViewAcademics ? store.listSubstitutions(instituteId) : [],
+      homeworkAssignments: isParent ? parentAcademics?.homework ?? [] : canViewAcademics ? store.listHomework(instituteId) : [],
+      examTerms:
+        isParent
+          ? (parentAcademics?.publishedReports ?? []).map((r) => r.term)
+          : canViewAcademics
+            ? store.listExamTerms(instituteId)
+            : [],
+      examMarks:
+        isParent
+          ? (parentAcademics?.publishedReports ?? []).map((r) => r.mark)
+          : canViewAcademics
+            ? store.listExamMarks(instituteId)
+            : [],
+      staffLeaves: isParent ? [] : canViewOperations ? store.listStaffLeaves(instituteId) : [],
+      libraryBooks: isParent ? [] : canViewOperations ? store.listLibraryBooks(instituteId) : [],
+      libraryLoans: isParent ? [] : canViewOperations ? store.listLibraryLoans(instituteId) : [],
+      transportRoutes: isParent ? [] : canViewOperations ? store.listTransportRoutes(instituteId) : [],
+      transportAllocations: isParent ? [] : canViewOperations ? store.listTransportAllocations(instituteId) : [],
+      academicEvents: isParent
+        ? (parentAcademics?.academicEvents ?? [])
+        : canViewAcademics
+          ? store.listAcademicEvents(instituteId)
+          : [],
+      expenses:
+        !isParent && hasRolePermission(membership.role, 'accounting:view') ? store.listExpenses(instituteId) : [],
+      accountingPeriodLocks:
+        !isParent && hasRolePermission(membership.role, 'accounting:view')
+          ? store.listAccountingPeriodLocks(instituteId)
+          : [],
+      trialBalance:
+        !isParent && hasRolePermission(membership.role, 'accounting:view') ? store.getTrialBalance(instituteId) : null,
+      payrollProfiles:
+        !isParent && hasRolePermission(membership.role, 'payroll:view') ? store.listPayrollProfiles(instituteId) : [],
+      payrollRuns:
+        !isParent && hasRolePermission(membership.role, 'payroll:view') ? store.listPayrollRuns(instituteId) : [],
     });
   });
 
@@ -928,6 +1132,22 @@ export function createApp(options: AppOptions = {}) {
       res.status(201).json({ session });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid academic session.' });
+    }
+  });
+
+  app.patch('/api/tenants/:instituteId/sessions/:sessionId/activate', requireTenantPermission('tenant:manage'), (req, res) => {
+    try {
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const session = store.activateAcademicSession({
+        instituteId: String(req.params.instituteId),
+        sessionId: String(req.params.sessionId),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ session, sessions: store.listSessions(String(req.params.instituteId)) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to switch active session.' });
     }
   });
 
@@ -1522,7 +1742,8 @@ export function createApp(options: AppOptions = {}) {
       const requests = store.listParentRequests(id, [studentId]);
       const preferences = accounts[0] ? store.getParentCommunicationPreferences(id, studentId) : null;
       const installments = accounts[0] ? store.getInstallmentScheduleForAccount(id, studentId) : null;
-      res.json({ accounts, receipts, requests, preferences, installments });
+      const academics = store.getParentAcademicView(id, [studentId]);
+      res.json({ accounts, receipts, requests, preferences, installments, academics });
     },
   );
 
@@ -2927,6 +3148,918 @@ export function createApp(options: AppOptions = {}) {
       }
     },
   );
+
+  // --- EduYield OS 2027 ERP Routes (SIS, Attendance, Timetable, Homework, Exams, Operations) ---
+  function assertModuleEnabled(
+    instituteId: string,
+    mod: 'admissions' | 'fees' | 'students' | 'academics' | 'operations' | 'parent',
+    res: express.Response,
+  ): boolean {
+    const ent = store.getModuleEntitlements(instituteId);
+    if (!ent[mod]) {
+      res.status(403).json({ error: `Module '${mod}' is disabled in institution settings.` });
+      return false;
+    }
+    return true;
+  }
+
+  app.patch('/api/tenants/:instituteId/settings', requireTenantPermission('tenant:manage'), (req, res) => {
+    try {
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const instituteId = String(req.params.instituteId);
+      const segment = ['Coaching', 'School', 'Preschool', 'Skill Institute'].includes(req.body?.segment)
+        ? (req.body.segment as 'Coaching' | 'School' | 'Preschool' | 'Skill Institute')
+        : undefined;
+      const deskMode = ['admissions', 'fees', 'both'].includes(req.body?.deskMode)
+        ? (req.body.deskMode as 'admissions' | 'fees' | 'both')
+        : undefined;
+      const rawEnt = (req.body?.entitlements ?? {}) as Record<string, unknown>;
+      const entitlements: Record<string, boolean> = {};
+      for (const key of ['admissions', 'fees', 'students', 'academics', 'operations', 'parent']) {
+        if (typeof rawEnt[key] === 'boolean') entitlements[key] = rawEnt[key];
+      }
+      const updated = store.updateInstituteSettings({
+        instituteId,
+        segment,
+        deskMode,
+        entitlements,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update settings.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/classes-batches', requireTenantPermission('academics:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    const membership = res.locals.membership as { branchIds: string[] };
+    const branches = membership.branchIds.length > 0 ? membership.branchIds : undefined;
+    res.json({ classesBatches: store.listClassesBatches(instituteId, branches) });
+  });
+
+  app.post('/api/tenants/:instituteId/classes-batches', requireTenantPermission('academics:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string; branchIds: string[] };
+      const branchId = cleanString(req.body?.branchId, 128) || membership.branchIds[0] || undefined;
+      if (branchId && membership.branchIds.length > 0 && !membership.branchIds.includes(branchId)) {
+        res.status(403).json({ error: 'Branch scope does not cover this branch.' });
+        return;
+      }
+      const classBatch = store.createClassBatch({
+        instituteId,
+        branchId,
+        sessionLabel: cleanString(req.body?.sessionLabel, 40) || undefined,
+        mode: req.body?.mode === 'Coaching' || req.body?.mode === 'School' ? req.body.mode : undefined,
+        name: cleanString(req.body?.name, 120),
+        code: cleanString(req.body?.code, 40) || undefined,
+        capacity: Number(req.body?.capacity ?? 40),
+        annualFeeInr: Number(req.body?.annualFeeInr ?? 0),
+        homeroomTeacher: cleanString(req.body?.homeroomTeacher, 120) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ classBatch });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create class/batch.' });
+    }
+  });
+
+  app.get(
+    '/api/tenants/:instituteId/students',
+    requireTenantPermission('students:view', { branchQueryKey: 'branchId' }),
+    (req, res) => {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'students', res)) return;
+      const membership = res.locals.membership as { branchIds: string[] };
+      const branches = membership.branchIds.length > 0 ? membership.branchIds : undefined;
+      res.json({ students: store.listStudents(instituteId, branches) });
+    },
+  );
+
+  app.post('/api/tenants/:instituteId/students', requireTenantPermission('students:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'students', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string; branchIds: string[] };
+      const branchId = cleanString(req.body?.branchId, 128) || membership.branchIds[0] || undefined;
+      if (branchId && membership.branchIds.length > 0 && !membership.branchIds.includes(branchId)) {
+        res.status(403).json({ error: 'Branch scope does not cover this student branch.' });
+        return;
+      }
+      const student = store.createStudent({
+        instituteId,
+        branchId,
+        classBatchId: cleanString(req.body?.classBatchId, 128) || undefined,
+        classBatchName: cleanString(req.body?.classBatchName, 120) || undefined,
+        sessionLabel: cleanString(req.body?.sessionLabel, 40) || undefined,
+        studentName: cleanString(req.body?.studentName, 120),
+        guardianName: cleanString(req.body?.guardianName, 120),
+        guardianPhone: cleanString(req.body?.guardianPhone, 24),
+        guardianEmail: cleanString(req.body?.guardianEmail, 200) || undefined,
+        rollNo: cleanString(req.body?.rollNo, 32) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ student });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create student.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/leads/:leadId/enroll', requireTenantPermission('students:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'students', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string; branchIds: string[] };
+      const leadId = String(req.params.leadId);
+      const lead = store.listLeads(instituteId).find((l) => l.id === leadId);
+      if (!lead) {
+        res.status(404).json({ error: 'Lead not found in tenant.' });
+        return;
+      }
+      if (membership.branchIds.length > 0 && (!lead.branchId || !membership.branchIds.includes(lead.branchId))) {
+        res.status(403).json({ error: 'Branch scope does not cover this lead.' });
+        return;
+      }
+      const result = store.enrollLeadIntoStudent({
+        instituteId,
+        leadId,
+        classBatchId: cleanString(req.body?.classBatchId, 128) || undefined,
+        createFeeAccount: req.body?.createFeeAccount !== false,
+        totalFeeInr: typeof req.body?.totalFeeInr === 'number' ? req.body.totalFeeInr : undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(result.alreadyEnrolled ? 200 : 201).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to enroll lead.';
+      res.status(/Capacity reached/i.test(msg) ? 409 : 400).json({ error: msg });
+    }
+  });
+
+  app.patch('/api/tenants/:instituteId/students/:studentId', requireTenantPermission('students:promote'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'students', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const status = ['active', 'promoted', 'transferred', 'withdrawn', 'graduated'].includes(req.body?.status)
+        ? (req.body.status as ErpStudentStatus)
+        : undefined;
+      if (!status) {
+        res.status(400).json({ error: 'Invalid student status.' });
+        return;
+      }
+      const student = store.updateStudentStatus({
+        instituteId,
+        studentId: String(req.params.studentId),
+        status,
+        classBatchId: cleanString(req.body?.classBatchId, 128) || undefined,
+        sessionLabel: cleanString(req.body?.sessionLabel, 40) || undefined,
+        reason: cleanString(req.body?.reason, 200) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ student });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update student lifecycle.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/students/bulk-promote', requireTenantPermission('students:promote'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'students', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const studentIds = Array.isArray(req.body?.studentIds)
+        ? req.body.studentIds.map((item: unknown) => cleanString(item, 128)).filter(Boolean)
+        : [];
+      const result = store.bulkPromoteStudents({
+        instituteId,
+        studentIds,
+        targetClassBatchId: cleanString(req.body?.targetClassBatchId, 128),
+        targetSessionLabel: cleanString(req.body?.targetSessionLabel, 40),
+        reason: cleanString(req.body?.reason, 200) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json(result);
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to bulk-promote students.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/academics/calendar', requireTenantPermission('academics:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+    const sessionLabel = cleanString(req.query?.sessionLabel, 40) || undefined;
+    res.json({ events: store.listAcademicEvents(instituteId, sessionLabel) });
+  });
+
+  app.post('/api/tenants/:instituteId/academics/calendar', requireTenantPermission('academics:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const eventType = (['Holiday', 'Exam', 'PTM', 'Workshop', 'Event'].includes(String(req.body?.eventType))
+        ? req.body.eventType
+        : 'Event') as AcademicEventType;
+      const event = store.createAcademicEvent({
+        instituteId,
+        sessionLabel: cleanString(req.body?.sessionLabel, 40) || '2026-27',
+        title: cleanString(req.body?.title, 160),
+        eventType,
+        eventDate: cleanString(req.body?.eventDate, 16),
+        endDate: cleanString(req.body?.endDate, 16) || undefined,
+        affectsAttendance: typeof req.body?.affectsAttendance === 'boolean' ? req.body.affectsAttendance : undefined,
+        description: cleanString(req.body?.description, 300) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ event });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create academic calendar event.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/attendance', requireTenantPermission('academics:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+    const membership = res.locals.membership as { branchIds: string[] };
+    const branches = membership.branchIds.length > 0 ? membership.branchIds : undefined;
+    res.json({ sessions: store.listAttendanceSessions(instituteId, branches) });
+  });
+
+  app.put('/api/tenants/:instituteId/attendance', requireTenantPermission('attendance:mark'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const rawEntries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+      const entries = rawEntries.map((item: Record<string, unknown>) => ({
+        studentId: cleanString(item?.studentId, 128),
+        status: (['present', 'absent', 'late', 'excused'].includes(String(item?.status))
+          ? item.status
+          : 'present') as AttendanceStatus,
+        note: cleanString(item?.note, 200),
+      }));
+      const session = store.saveAttendanceSession({
+        instituteId,
+        classBatchId: cleanString(req.body?.classBatchId, 128),
+        schoolDate: cleanString(req.body?.schoolDate, 16),
+        status: req.body?.status === 'submitted' ? 'submitted' : 'draft',
+        entries,
+        correctionReason: cleanString(req.body?.correctionReason, 240) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ session });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save attendance.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/timetable', requireTenantPermission('academics:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+    res.json({
+      slots: store.listTimetableSlots(instituteId),
+      substitutions: store.listSubstitutions(instituteId),
+    });
+  });
+
+  app.post('/api/tenants/:instituteId/timetable', requireTenantPermission('academics:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const day = (['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].includes(String(req.body?.dayOfWeek))
+        ? req.body.dayOfWeek
+        : '') as DayOfWeek;
+      if (!day) {
+        res.status(400).json({ error: 'Day of week must be Mon–Sat.' });
+        return;
+      }
+      const slot = store.createTimetableSlot({
+        instituteId,
+        classBatchId: cleanString(req.body?.classBatchId, 128),
+        dayOfWeek: day,
+        periodNo: Number(req.body?.periodNo),
+        startTime: cleanString(req.body?.startTime, 16) || '09:00',
+        endTime: cleanString(req.body?.endTime, 16) || '09:45',
+        subjectName: cleanString(req.body?.subjectName, 80),
+        teacherName: cleanString(req.body?.teacherName, 120),
+        room: cleanString(req.body?.room, 48),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ slot });
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: string }).code) : undefined;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to create slot.', code });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/substitutions', requireTenantPermission('academics:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const substitution = store.assignSubstitution({
+        instituteId,
+        slotId: cleanString(req.body?.slotId, 128),
+        substituteDate: cleanString(req.body?.substituteDate, 16),
+        substituteTeacher: cleanString(req.body?.substituteTeacher, 120),
+        reason: cleanString(req.body?.reason, 200),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ substitution });
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to assign substitution.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/homework', requireTenantPermission('academics:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+    res.json({ homework: store.listHomework(instituteId) });
+  });
+
+  app.post('/api/tenants/:instituteId/homework', requireTenantPermission('academics:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const homework = store.createHomework({
+        instituteId,
+        classBatchId: cleanString(req.body?.classBatchId, 128),
+        subjectName: cleanString(req.body?.subjectName, 80),
+        title: cleanString(req.body?.title, 160),
+        description: cleanString(req.body?.description, 1000),
+        dueDate: cleanString(req.body?.dueDate, 16),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ homework });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save homework.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/exams', requireTenantPermission('academics:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+    res.json({
+      terms: store.listExamTerms(instituteId),
+      marks: store.listExamMarks(instituteId),
+    });
+  });
+
+  app.post('/api/tenants/:instituteId/exams', requireTenantPermission('academics:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const exam = store.createExamTerm({
+        instituteId,
+        classBatchId: cleanString(req.body?.classBatchId, 128),
+        title: cleanString(req.body?.title, 120),
+        subjectName: cleanString(req.body?.subjectName, 80),
+        examDate: cleanString(req.body?.examDate, 16),
+        maxMarks: Number(req.body?.maxMarks),
+        passMarks: Number(req.body?.passMarks),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ exam });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create exam term.' });
+    }
+  });
+
+  app.put('/api/tenants/:instituteId/exams/:examTermId/marks', requireTenantPermission('exams:marks_entry'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const entries = (Array.isArray(req.body?.entries) ? req.body.entries : []).map((row: Record<string, unknown>) => ({
+        studentId: cleanString(row?.studentId, 128),
+        marksObtained: row?.marksObtained === null || row?.marksObtained === undefined ? null : Number(row.marksObtained),
+        isAbsent: Boolean(row?.isAbsent),
+        remarks: cleanString(row?.remarks, 240),
+      }));
+      const marks = store.saveExamMarks({
+        instituteId,
+        examTermId: String(req.params.examTermId),
+        entries,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ marks });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save exam marks.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/exams/:examTermId/publish', requireTenantPermission('exams:publish'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'academics', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const exam = store.publishExamResults({
+        instituteId,
+        examTermId: String(req.params.examTermId),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ exam });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to publish exam results.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/students/:studentId/report-cards/:examTermId/pdf', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const actor = await authenticateRequest(req, res);
+    if (!actor) return;
+    const instituteId = String(req.params.instituteId);
+    const studentId = String(req.params.studentId);
+    const examTermId = String(req.params.examTermId);
+    const membership = store.getMembership(instituteId, actor.userId);
+    if (!membership || membership.status !== 'active') {
+      res.status(403).json({ error: 'No active membership in requested institute.' });
+      return;
+    }
+
+    const canStaffView = hasRolePermission(membership.role, 'academics:view');
+    const isParent = membership.role === 'Parent';
+    if (!canStaffView && !isParent) {
+      res.status(403).json({ error: 'Insufficient permission to view report cards.' });
+      return;
+    }
+
+    const term = store.listExamTerms(instituteId).find((t) => t.id === examTermId);
+    if (!term) {
+      res.status(404).json({ error: 'Exam term not found.' });
+      return;
+    }
+    if (isParent) {
+      const view = store.getParentAcademicView(instituteId, membership.linkedStudentIds ?? []);
+      const allowedStudent = view.students.some((s) => s.id === studentId);
+      if (!allowedStudent) {
+        res.status(403).json({ error: 'Parent access restricted to authorized linked students.' });
+        return;
+      }
+      if (term.status !== 'published') {
+        res.status(403).json({ error: 'Unpublished draft exam results are not available to guardians.' });
+        return;
+      }
+    }
+
+    const student = store.listStudents(instituteId).find((s) => s.id === studentId);
+    const mark = store.listExamMarks(instituteId, examTermId).find((m) => m.studentId === studentId);
+    const inst = store.getInstitute(instituteId);
+    if (!student || !mark || !inst) {
+      res.status(404).json({ error: 'Report card record not found for student.' });
+      return;
+    }
+
+    const pdf = buildProvisionalReportCardPdfBuffer({
+      instituteName: inst.name,
+      sessionLabel: student.sessionLabel,
+      studentName: student.studentName,
+      admissionNo: student.admissionNo,
+      classBatchName: student.classBatchName,
+      examTitle: term.title,
+      subjectName: term.subjectName,
+      examDate: term.examDate,
+      marksObtained: mark.marksObtained,
+      maxMarks: term.maxMarks,
+      passMarks: term.passMarks,
+      isAbsent: mark.isAbsent,
+      grade: mark.grade,
+      remarks: mark.remarks,
+      publishedBy: term.publishedBy || 'Authorized School Reviewer',
+      publishedAtIso: term.publishedAt || mark.updatedAt,
+    });
+    const safeAdm = student.admissionNo.replace(/[^A-Za-z0-9._-]/g, '-');
+    res.status(200);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="eduyield-report-${safeAdm}.pdf"`);
+    res.send(pdf);
+  });
+
+  app.get('/api/tenants/:instituteId/operations/leaves', requireTenantPermission('operations:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+    res.json({ leaves: store.listStaffLeaves(instituteId) });
+  });
+
+  app.post('/api/tenants/:instituteId/operations/leaves', requireTenantPermission('operations:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const leaveType = (['Casual', 'Medical', 'Academic Duty', 'Earned'].includes(String(req.body?.leaveType))
+        ? req.body.leaveType
+        : 'Casual') as 'Casual' | 'Medical' | 'Academic Duty' | 'Earned';
+      const leave = store.createStaffLeave({
+        instituteId,
+        staffName: cleanString(req.body?.staffName, 120),
+        staffEmail: cleanString(req.body?.staffEmail, 200) || actor.email,
+        leaveType,
+        startDate: cleanString(req.body?.startDate, 16),
+        endDate: cleanString(req.body?.endDate, 16),
+        reason: cleanString(req.body?.reason, 240),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ leave });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create leave request.' });
+    }
+  });
+
+  app.patch('/api/tenants/:instituteId/operations/leaves/:leaveId', requireTenantPermission('tenant:manage'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const status = req.body?.status === 'approved' || req.body?.status === 'rejected' ? req.body.status : null;
+      if (!status) {
+        res.status(400).json({ error: 'Leave status must be approved or rejected.' });
+        return;
+      }
+      const leave = store.decideStaffLeave({
+        instituteId,
+        leaveId: String(req.params.leaveId),
+        status,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ leave });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to decide leave.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/operations/library/books', requireTenantPermission('operations:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+    res.json({
+      books: store.listLibraryBooks(instituteId),
+      loans: store.listLibraryLoans(instituteId),
+    });
+  });
+
+  app.post('/api/tenants/:instituteId/operations/library/books', requireTenantPermission('operations:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const book = store.createLibraryBook({
+        instituteId,
+        isbn: cleanString(req.body?.isbn, 40),
+        title: cleanString(req.body?.title, 180),
+        author: cleanString(req.body?.author, 120),
+        category: cleanString(req.body?.category, 60),
+        totalCopies: Number(req.body?.totalCopies ?? 1),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ book });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to add library book.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/operations/library/loans', requireTenantPermission('operations:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const result = store.issueLibraryBook({
+        instituteId,
+        bookId: cleanString(req.body?.bookId, 128),
+        studentId: cleanString(req.body?.studentId, 128),
+        dueDate: cleanString(req.body?.dueDate, 16),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to issue book.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/operations/library/loans/:loanId/return', requireTenantPermission('operations:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const result = store.returnLibraryBook({
+        instituteId,
+        loanId: String(req.params.loanId),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to return book.' });
+    }
+  });
+
+  app.get('/api/tenants/:instituteId/operations/transport/routes', requireTenantPermission('operations:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+    res.json({
+      routes: store.listTransportRoutes(instituteId),
+      allocations: store.listTransportAllocations(instituteId),
+    });
+  });
+
+  app.post('/api/tenants/:instituteId/operations/transport/routes', requireTenantPermission('operations:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const route = store.createTransportRoute({
+        instituteId,
+        routeCode: cleanString(req.body?.routeCode, 40),
+        routeName: cleanString(req.body?.routeName, 140),
+        vehicleNo: cleanString(req.body?.vehicleNo, 40),
+        driverName: cleanString(req.body?.driverName, 120),
+        driverPhone: cleanString(req.body?.driverPhone, 24),
+        capacity: Number(req.body?.capacity ?? 30),
+        monthlyFeeInr: Number(req.body?.monthlyFeeInr ?? 0),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ route });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to add transport route.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/operations/transport/allocations', requireTenantPermission('operations:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const allocation = store.allocateTransportStudent({
+        instituteId,
+        routeId: cleanString(req.body?.routeId, 128),
+        studentId: cleanString(req.body?.studentId, 128),
+        stopName: cleanString(req.body?.stopName, 120),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ allocation });
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to allocate student.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/operations/transport/allocations/:allocationId/end', requireTenantPermission('operations:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const allocation = store.endTransportAllocation({
+        instituteId,
+        allocationId: String(req.params.allocationId),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ allocation });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to end allocation.' });
+    }
+  });
+
+  // --- OS-10 Double-Entry Accounting Subledger & Period Locks ---
+  app.get('/api/tenants/:instituteId/accounting/overview', requireTenantPermission('accounting:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+    const sessionLabel = cleanString(req.query?.sessionLabel, 40) || undefined;
+    res.json({
+      trialBalance: store.getTrialBalance(instituteId, sessionLabel),
+      expenses: store.listExpenses(instituteId),
+      periodLocks: store.listAccountingPeriodLocks(instituteId),
+    });
+  });
+
+  app.post('/api/tenants/:instituteId/accounting/expenses', requireTenantPermission('accounting:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string; branchIds: string[] };
+      const validCategories: ExpenseCategory[] = [
+        'Salaries & Stipends',
+        'Utilities & Rent',
+        'Transport Fuel & Maintenance',
+        'Academic & Library',
+        'Marketing & Admissions',
+        'General Admin',
+      ];
+      const category = (validCategories.includes(req.body?.category)
+        ? req.body.category
+        : 'General Admin') as ExpenseCategory;
+      const validModes: ExpensePaymentMode[] = ['Bank Transfer', 'UPI', 'Cash', 'Cheque'];
+      const paymentMode = (validModes.includes(req.body?.paymentMode)
+        ? req.body.paymentMode
+        : 'Bank Transfer') as ExpensePaymentMode;
+
+      const expense = store.createExpense({
+        instituteId,
+        branchId: cleanString(req.body?.branchId, 128) || membership.branchIds[0] || undefined,
+        sessionLabel: cleanString(req.body?.sessionLabel, 40) || '2026-27',
+        expenseDate: cleanString(req.body?.expenseDate, 16),
+        category,
+        vendorName: cleanString(req.body?.vendorName, 120),
+        description: cleanString(req.body?.description, 240) || undefined,
+        amountInr: Number(req.body?.amountInr ?? 0),
+        paymentMode,
+        autoPost: Boolean(req.body?.autoPost),
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ expense, trialBalance: store.getTrialBalance(instituteId) });
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to record expense voucher.' });
+    }
+  });
+
+  app.patch('/api/tenants/:instituteId/accounting/expenses/:expenseId', requireTenantPermission('accounting:write'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const status = ['approved', 'posted', 'rejected'].includes(String(req.body?.status))
+        ? (req.body.status as 'approved' | 'posted' | 'rejected')
+        : null;
+      if (!status) {
+        res.status(400).json({ error: 'Expense status must be approved, posted, or rejected.' });
+        return;
+      }
+      const expense = store.decideExpense({
+        instituteId,
+        expenseId: String(req.params.expenseId),
+        status,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ expense, trialBalance: store.getTrialBalance(instituteId) });
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to update expense voucher.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/accounting/period-locks', requireTenantPermission('accounting:lock'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const lock = store.lockAccountingPeriod({
+        instituteId,
+        periodKey: cleanString(req.body?.periodKey, 10),
+        note: cleanString(req.body?.note, 240) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ lock, periodLocks: store.listAccountingPeriodLocks(instituteId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to lock accounting period.' });
+    }
+  });
+
+  // --- OS-10 Staff Payroll Engine (RBAC + RLS Strictly Isolated from Teacher / Parent) ---
+  app.get('/api/tenants/:instituteId/payroll', requireTenantPermission('payroll:view'), (req, res) => {
+    const instituteId = String(req.params.instituteId);
+    if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+    res.json({
+      profiles: store.listPayrollProfiles(instituteId),
+      runs: store.listPayrollRuns(instituteId),
+    });
+  });
+
+  app.post('/api/tenants/:instituteId/payroll/profiles', requireTenantPermission('payroll:manage'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string; branchIds: string[] };
+      const profile = store.upsertPayrollProfile({
+        instituteId,
+        branchId: cleanString(req.body?.branchId, 128) || membership.branchIds[0] || undefined,
+        staffName: cleanString(req.body?.staffName, 120),
+        staffEmail: cleanString(req.body?.staffEmail, 200),
+        designation: cleanString(req.body?.designation, 80),
+        department: cleanString(req.body?.department, 64) || undefined,
+        bankAccountMasked: cleanString(req.body?.bankAccountMasked, 32) || undefined,
+        panMasked: cleanString(req.body?.panMasked, 16) || undefined,
+        basicInr: Number(req.body?.basicInr ?? 0),
+        hraInr: Number(req.body?.hraInr ?? 0),
+        allowancesInr: Number(req.body?.allowancesInr ?? 0),
+        pfDeductionInr: Number(req.body?.pfDeductionInr ?? 0),
+        ptDeductionInr: Number(req.body?.ptDeductionInr ?? 0),
+        tdsDeductionInr: Number(req.body?.tdsDeductionInr ?? 0),
+        active: req.body?.active !== false,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ profile });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save payroll profile.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/payroll/runs', requireTenantPermission('payroll:manage'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const run = store.generatePayrollRun({
+        instituteId,
+        monthKey: cleanString(req.body?.monthKey, 10),
+        sessionLabel: cleanString(req.body?.sessionLabel, 40) || '2026-27',
+        unpaidLeaveDaysByEmail:
+          req.body?.unpaidLeaveDaysByEmail && typeof req.body.unpaidLeaveDaysByEmail === 'object'
+            ? (req.body.unpaidLeaveDaysByEmail as Record<string, number>)
+            : undefined,
+        note: cleanString(req.body?.note, 240) || undefined,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.status(201).json({ run });
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to generate payroll run.' });
+    }
+  });
+
+  app.post('/api/tenants/:instituteId/payroll/runs/:runId/status', requireTenantPermission('payroll:manage'), (req, res) => {
+    try {
+      const instituteId = String(req.params.instituteId);
+      if (!assertModuleEnabled(instituteId, 'operations', res)) return;
+      const actor = res.locals.actor as AccessContext;
+      const membership = res.locals.membership as { role: string };
+      const nextStatus =
+        req.body?.nextStatus === 'locked' || req.body?.nextStatus === 'paid_recorded' ? req.body.nextStatus : null;
+      if (!nextStatus) {
+        res.status(400).json({ error: 'nextStatus must be locked or paid_recorded.' });
+        return;
+      }
+      const run = store.transitionPayrollRunStatus({
+        instituteId,
+        runId: String(req.params.runId),
+        nextStatus,
+        actorUserId: actor.userId,
+        actorRole: membership.role,
+      });
+      res.json({ run, trialBalance: store.getTrialBalance(instituteId) });
+    } catch (err) {
+      const status = typeof err === 'object' && err && 'statusCode' in err ? Number((err as { statusCode?: number }).statusCode) || 400 : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to transition payroll run.' });
+    }
+  });
 
   // --- Opt-in AI Copilot Routes ---
   app.use('/api/ai', async (req, res, next) => {

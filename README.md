@@ -1,47 +1,38 @@
-# EduYield — Revenue Operations Platform & Managed Desk (Hardened Pilot Candidate)
+# EduYield OS — Education Operating System & Revenue Desk (Milestone 2 Release Candidate)
 
-**Positioning:** *EduYield — The Revenue Operations Partner for Educational Institutions.*  
-Combines a unified workspace for **Admissions Lead Recovery** and **Fee Collection & Recovery** with human-led operator workflows and strict financial/privacy guardrails.
+**Positioning:** *EduYield OS — Run your institution, from first enquiry to classroom and fee resolution.*  
+Combines **Admissions Recovery** and **Fee Collections** with a canonical **Student Information System (SIS)** + **Bulk Session Promotion**, **Daily Academics** (Attendance + Holiday Guard, Conflict-Checked Timetable & Substitutions, Homework, Exams & Provisional Report Cards, Academic Calendar), **Family Portal**, and **Campus, Accounting & HR Payroll Operations** (Staff Leave, Library, Transport, Double-Entry Cash/Expense Trial Balance + Period Locks, Confidential Staff Payroll) — built for both **Schools** and **Coaching Institutes**.
 
-> **Release Status:** **NOT READY FOR PUBLIC PRODUCTION.** This is an owner-only controlled manual pilot candidate. Demo mode uses synthetic sample data only. Automated messaging (WhatsApp/SMS/telephony) and live payment gateway reconciliation are explicitly disabled until P0 engineering, financial, privacy/legal, operational, and commercial release gates pass (see [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md)).
+> **Release Status:** **NOT READY FOR PUBLIC PRODUCTION.** Milestone M2 is verified for controlled staging and synthetic demos. Live payment gateways (`ENABLE_PAYMENT_WEBHOOKS=false`), WhatsApp/SMS BSPs (`ENABLE_MESSAGING_ADAPTER=false`), and AI (`ENABLE_AI=false`) stay disabled until `LB-01`–`LB-07` external legal, KYC, CA, and TRAI DLT approvals are signed (see [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md) and [`docs/MODULE_STATUS.md`](docs/MODULE_STATUS.md)).
 
 ---
 
 ## Local Setup & Verification
 
-Requirements: **Node.js 22/24+** and **npm 10/11+** (`package-lock.json`). Because `@firebase/eslint-plugin-security-rules@0.0.2` and `vite@8.4.2` declare older `typescript`/`esbuild` peer ranges while running on `typescript@7.0.2` and `esbuild@0.25.x`, install using `--legacy-peer-deps` (see `docs/adr/0003-package-manager.md`):
+Requirements: **Node.js 22/24+** and **npm 10/11+** (`package-lock.json`). See [`docs/NEON_DEPLOYMENT.md`](docs/NEON_DEPLOYMENT.md) for Neon Free PostgreSQL (`ap-south-1`, pooled `-pooler` + `DIRECT_DATABASE_URL`, transaction-local RLS).
 ```sh
 npm ci --legacy-peer-deps
-npm run check
+npm run lint
+npm test
+npm run build
+npm run db:migrate
 npm run verify:prod
-npm run test:browser
+node scripts/pre-demo-check.mjs
+$env:EDUYIELD_REQUIRE_BROWSER='true'; npm run test:browser
 npm run dev
 ```
 
-### URLs
-- Landing page & public legal/demo deep links: `http://localhost:3000/` (`/welcome`, `/privacy`, `/terms`, `/security`, `/demo`)
-- Sample workspace (demo mode, unsaved): `http://localhost:3000/workspace`
-- API health check: `http://localhost:3000/api/health`
-- Container build: multi-stage non-root `Dockerfile` with `/api/health` `HEALTHCHECK`
-
----
-
-## Security & Configuration Notes
-- Copy `.env.example` to `.env` only when connecting a dedicated non-production Firebase test project. Never place secrets in `VITE_*` variables.
-- `ENABLE_AI=false` and `ENABLE_PAYMENT_WEBHOOKS=false` remain off by default until legal DPAs, merchant KYC, and backend persistence are verified.
-- Firebase security smoke check (requires Firebase CLI + Java):
-```sh
-firebase emulators:exec --only auth,firestore --project demo-eduyield "node scripts/emulator-smoke.mjs"
-```
+### Synthetic Demo Workspace & Roles
+- Open `http://localhost:3000/` for the marketing website, `http://localhost:3000/workspace` for the multi-institute ERP & Revenue workspace, and `http://localhost:3000/enquire/inst-apex-pune` for the public admission enquiry form (`?invite=<token>` supported on `/workspace` for team/guardian onboarding).
+- In Demo Mode (`Privacy-safe synthetic fixtures only`), use the **Preview as (demo only)** dropdown in the sidebar to inspect `Owner`, `Principal`, `Counsellor`, `Caller`, `Accountant`, and `Teacher` views.
+- API health & readiness endpoints: `http://localhost:3000/api/health` (zero-DB-wake) and `http://localhost:3000/api/ready` (`SELECT 1` database connectivity probe).
 
 ---
 
 ## Documentation Index
-- **Audit & Readiness:** [`docs/COMPLETE_BUGS_GAPS_AND_FIX_GUIDE.md`](docs/COMPLETE_BUGS_GAPS_AND_FIX_GUIDE.md) · [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md) · [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md) · [`docs/RESEARCH_IMPLEMENTATION_MATRIX.md`](docs/RESEARCH_IMPLEMENTATION_MATRIX.md) · [`docs/PROGRESS.md`](docs/PROGRESS.md)
-- **Product & Engineering:** [`docs/PRODUCT_REQUIREMENTS.md`](docs/PRODUCT_REQUIREMENTS.md) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md) · [`docs/API_DOCUMENTATION.md`](docs/API_DOCUMENTATION.md) · [`docs/PERMISSION_MATRIX.md`](docs/PERMISSION_MATRIX.md)
-- **Security, Privacy & Finance:** [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/PRIVACY_AND_COMPLIANCE.md`](docs/PRIVACY_AND_COMPLIANCE.md) · [`docs/PAYMENT_RECONCILIATION.md`](docs/PAYMENT_RECONCILIATION.md) · [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md)
-- **Operations & DevOps:** [`docs/TESTING.md`](docs/TESTING.md) · [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) · [`docs/BACKUP_AND_RESTORE.md`](docs/BACKUP_AND_RESTORE.md) · [`docs/INCIDENT_RESPONSE.md`](docs/INCIDENT_RESPONSE.md) · [`docs/OPERATIONS_SOP.md`](docs/OPERATIONS_SOP.md) · [`docs/CUSTOMER_ONBOARDING.md`](docs/CUSTOMER_ONBOARDING.md)
-- **Commercial & Roadmap:** [`docs/GO_TO_MARKET.md`](docs/GO_TO_MARKET.md) · [`docs/PILOT_TEMPLATES.md`](docs/PILOT_TEMPLATES.md) · [`docs/BUSINESS_MODEL.md`](docs/BUSINESS_MODEL.md) · [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md) · [`CHANGELOG.md`](CHANGELOG.md)
+- **OS 2027 Architecture & Audit:** [`docs/BASELINE_AUDIT.md`](docs/BASELINE_AUDIT.md) · [`docs/ROUTE_INVENTORY.md`](docs/ROUTE_INVENTORY.md) · [`docs/COMPETITOR_MATRIX.md`](docs/COMPETITOR_MATRIX.md) · [`docs/LEGACY_MIGRATION_MAP.md`](docs/LEGACY_MIGRATION_MAP.md) · [`docs/NEON_DEPLOYMENT.md`](docs/NEON_DEPLOYMENT.md) · [`docs/MODULE_STATUS.md`](docs/MODULE_STATUS.md) · [`docs/TEST_EVIDENCE.md`](docs/TEST_EVIDENCE.md) · [`docs/EXECUTION_STATE.md`](docs/EXECUTION_STATE.md)
+- **Audit & Readiness:** [`docs/COMPLETE_BUGS_GAPS_AND_FIX_GUIDE.md`](docs/COMPLETE_BUGS_GAPS_AND_FIX_GUIDE.md) · [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md) · [`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md) · [`docs/RESEARCH_IMPLEMENTATION_MATRIX.md`](docs/RESEARCH_IMPLEMENTATION_MATRIX.md)
+- **Migrations (`001`–`004`):** [`docs/migrations/001_initial_schema.sql`](docs/migrations/001_initial_schema.sql) · [`002`](docs/migrations/002_remediation_tables.sql) · [`003`](docs/migrations/003_durable_ops_and_epics.sql) · [`004_erp_os_modules.sql`](docs/migrations/004_erp_os_modules.sql)
 
 
 ## Focus UI redesign

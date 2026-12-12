@@ -320,7 +320,7 @@ try {
     sessionId,
     `
       for (let i = 0; i < 60; i++) {
-        if (document.body && document.body.innerText.includes('More time for education.')) return true;
+        if (document.body && document.body.innerText.includes('Make room for')) return true;
         await new Promise((r) => setTimeout(r, 100));
       }
       return false;
@@ -332,10 +332,43 @@ try {
   const landingChecks = await cdp.evaluate(
     sessionId,
     `
-      const feePreviewBtn = document.querySelector('.ey-preview-nav button[aria-label="Fee desk"]');
+      const pauseBtn = Array.from(document.querySelectorAll('.motion-hero-foot button')).find((b) =>
+        b.textContent?.includes('Pause motion'),
+      );
+      pauseBtn?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      const motionPausedOk =
+        Boolean(document.querySelector('.ey-motion-story.motion-paused')) &&
+        pauseBtn?.getAttribute('aria-pressed') === 'true';
+      pauseBtn?.click();
+      await new Promise((r) => setTimeout(r, 40));
+
+      const feePreviewBtn = Array.from(document.querySelectorAll('.motion-demo-grid aside button')).find((b) =>
+        b.textContent?.includes('Fees'),
+      );
       feePreviewBtn?.click();
       await new Promise((r) => setTimeout(r, 60));
-      const feePreviewRendered = document.body.innerText.includes('Collection ratio');
+      const recordSampleFeeBtn = Array.from(document.querySelectorAll('.motion-demo-content button.motion-primary')).find((b) =>
+        b.textContent?.includes('Record sample ₹2,000'),
+      );
+      recordSampleFeeBtn?.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const admPreviewBtn = Array.from(document.querySelectorAll('.motion-demo-grid aside button')).find((b) =>
+        b.textContent?.includes('Admissions'),
+      );
+      admPreviewBtn?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      feePreviewBtn?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      const preservedProgress =
+        document.body.innerText.includes('Every rupee has a record.') &&
+        document.body.innerText.includes('₹10,000 outstanding');
+      document.querySelector('.motion-demo-content button[aria-label="Reset this sample"]')?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      const feePreviewRendered =
+        motionPausedOk &&
+        preservedProgress &&
+        document.body.innerText.includes('₹12,000 outstanding');
 
       const requestButtons = Array.from(document.querySelectorAll('#pricing button'));
       const pricingCta = requestButtons.find((b) => b.textContent?.includes('Request pilot proposal'));
@@ -436,7 +469,7 @@ try {
           const backBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Back to EduYield Home'));
           backBtn?.click();
           for (let j = 0; j < 40; j++) {
-            if (document.body.innerText.includes('More time for education.')) return { ok: true, robots };
+            if (document.body.innerText.includes('Make room for')) return { ok: true, robots };
             await new Promise((r) => setTimeout(r, 80));
           }
         }
@@ -471,22 +504,22 @@ try {
   await cdp.send('Page.navigate', { url: `${baseUrl}/` }, sessionId);
   await new Promise((r) => setTimeout(r, 120));
 
-  // Navigate to Workspace via "Explore the workspace" button and verify all 8 modules
+  // Navigate to Workspace via "Explore workspace" button and verify all 9 modules
   const workspaceLoaded = await cdp.evaluate(
     sessionId,
     `
       let exploreBtn = null;
       for (let i = 0; i < 40; i++) {
         exploreBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('Explore the workspace'),
+          b.textContent?.includes('Explore workspace'),
         );
         if (exploreBtn) break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      if (!exploreBtn) throw new Error('Explore the workspace button missing');
+      if (!exploreBtn) throw new Error('Explore workspace button missing');
       exploreBtn.click();
       for (let i = 0; i < 60; i++) {
-        if (document.body.innerText.includes('Collection overview')) {
+        if (document.body.innerText.includes("Let's get to work.")) {
           return document.querySelector('meta[name="robots"]')?.getAttribute('content') === 'noindex, nofollow';
         }
         await new Promise((r) => setTimeout(r, 100));
@@ -505,14 +538,18 @@ try {
   ];
 
   const tabsToVerify = [
-    { label: 'Home', marker: 'Collection overview' },
+    { label: 'Today', marker: "Let's get to work." },
+    { label: 'Students', marker: 'Student Directory' },
+    { label: 'Reports', marker: 'Revenue reports' },
     { label: 'Admissions', marker: 'Track enquiries, contact families' },
     { label: 'Fees', marker: 'Review outstanding fees' },
+    { label: 'Academics', marker: 'Attendance, Timetable, Homework & Exams' },
     { label: 'My tasks', marker: 'See what needs attention next' },
+    { label: 'Operations', marker: 'Operations, Finance & Staff Payroll' },
     { label: 'Automation', marker: 'Automation & messages' },
-    { label: 'Import data', marker: 'Column Mapper' },
-    { label: 'Family portal', marker: 'View your fee statement' },
-    { label: 'Settings', marker: 'Server Runtime' },
+    { label: 'Import data', marker: 'Upload and map your records' },
+    { label: 'Family portal', marker: 'Your fee statement' },
+    { label: 'Settings', marker: 'Settings & security' },
   ];
 
   const overflows = [];
@@ -529,15 +566,15 @@ try {
         sessionId,
         `
           for (let i = 0; i < 40; i++) {
-            if (document.body.innerText.includes('More time for education.')) break;
+            if (document.body.innerText.includes('Make room for')) break;
             await new Promise((r) => setTimeout(r, 100));
           }
           const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-            b.textContent?.includes('Explore the workspace'),
+            b.textContent?.includes('Explore workspace'),
           );
           btn?.click();
           for (let i = 0; i < 40; i++) {
-            if (document.body.innerText.includes('Collection overview')) break;
+            if (document.body.innerText.includes("Let's get to work.")) break;
             await new Promise((r) => setTimeout(r, 100));
           }
         `,
@@ -684,15 +721,15 @@ try {
   const overviewResetOk = await cdp.evaluate(
     sessionId,
     `${runtimePrelude}
-      await clickNav('Home');
+      await clickNav('Reports');
       document.querySelector('.studio-filters summary').click();
       const winSelect = document.querySelector('select[aria-label="Filter by lead date window"]');
       setControlValue(winSelect, '7d');
       await wait(100);
-      const resetFilterBtn = await waitForCondition(() => findButton('Reset Filters'), 'Overview Reset Filters button');
+      const resetFilterBtn = await waitForCondition(() => findButton('Reset Filters'), 'Reports Reset Filters button');
       resetFilterBtn.click();
       await wait(100);
-      if (winSelect.value !== 'all') throw new Error('Overview Reset Filters failed');
+      if (winSelect.value !== 'all') throw new Error('Reports Reset Filters failed');
       return true;
     `,
   );
@@ -701,6 +738,7 @@ try {
     sessionId,
     `${runtimePrelude}
       await clickNav('Admissions');
+      await waitForCondition(() => document.getElementById('nx-record-detail'), 'Admissions Work inbox detail pane');
       findButton('Add Lead').click();
       await waitForCondition(() => document.getElementById('lead-student'), 'Add Lead dialog');
       setControlValue(document.getElementById('lead-student'), 'Nikhil Joshi');
@@ -711,6 +749,7 @@ try {
       await wait(50);
       findButton('Save & Start 5m SLA').click();
 
+      findButton('Table').click();
       const nikhilRow = await waitForCondition(
         () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi')),
         'Nikhil Joshi lead row',
@@ -781,6 +820,16 @@ try {
         'Prefilled Fee Account modal',
       );
       findButton('Add to Ledger', feeModal).click();
+      const nikhilWorkbenchBtn = await waitForCondition(
+        () => Array.from(document.querySelectorAll('.nx-record-list button')).find((b) => b.textContent?.includes('Nikhil Joshi')),
+        'Nikhil Joshi item in Fee Account workspace list',
+      );
+      nikhilWorkbenchBtn.click();
+      await waitForCondition(
+        () => document.getElementById('nx-record-detail')?.textContent?.includes('Nikhil Joshi'),
+        'Nikhil Joshi selected in Fee Account workspace detail',
+      );
+      findButton('Full ledger').click();
       const feeRow = await waitForCondition(
         () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi')),
         'Nikhil Joshi fee ledger row',
@@ -831,6 +880,8 @@ try {
 
       // BUG-AUD-01 regression check: clicking Create Fee Ledger again on an already-converted lead opens existing ledger cleanly
       await clickNav('Admissions');
+      await waitForCondition(() => findButton('Table'), 'Admissions Table view toggle');
+      findButton('Table').click();
       const nikhilRowDup = await waitForCondition(
         () => Array.from(document.querySelectorAll('tbody tr')).find((tr) => tr.textContent?.includes('Nikhil Joshi')),
         'Nikhil Joshi in Admissions Desk',
@@ -887,11 +938,11 @@ try {
     sessionId,
     `${runtimePrelude}
       await clickNav('Import data');
-      findButton('Load 3-Bad-Row Sample').click();
+      findButton('Try sample validation errors').click();
       await wait(60);
-      findButton('Apply Mapping & Run Audit').click();
+      findButton('Review records').click();
       await waitForCondition(
-        () => document.body.textContent?.includes('3 row(s) need inline correction before import'),
+        () => document.body.textContent?.includes('Review your import') && document.body.textContent?.includes('3 row(s) need inline correction before import'),
         '3 bad rows preview',
       );
       setControlValue(document.querySelector('input[aria-label="Row 2 student"]'), 'Ananya Verma');
@@ -934,7 +985,7 @@ try {
         () => document.body.textContent?.includes('Loaded "leads-pilot.xlsx"'),
         '.xlsx upload server conversion banner',
       );
-      findButton('Apply Mapping & Run Audit').click();
+      findButton('Review records').click();
       const confirmXlsxBtn = await waitForCondition(
         () => findButton('Confirm & Import 1 Record'),
         'Enabled Confirm & Import 1 Record button for .xlsx',
@@ -957,8 +1008,13 @@ try {
       if (!nikhilOption) throw new Error('Nikhil Joshi missing in Family portal selector');
       setControlValue(parentSelect, nikhilOption.value);
       await waitForCondition(
-        () => document.body.textContent?.includes('Approved Installment Schedule') && document.body.textContent?.includes('Installment #4') && document.body.textContent?.includes('UTR-CHROME-99'),
-        'Family portal schedule & receipt',
+        () => document.body.textContent?.includes('UTR-CHROME-99'),
+        'Family portal receipt UTR-CHROME-99',
+      );
+      findButton('Support & preferences').click();
+      await waitForCondition(
+        () => document.body.textContent?.includes('Approved Installment Schedule') && document.body.textContent?.includes('Installment #4'),
+        'Family portal approved installment schedule',
       );
       setControlValue(document.getElementById('parent-req-msg'), 'Need monthly salary date alignment for next installment.');
       await wait(40);
@@ -985,6 +1041,140 @@ try {
     `,
   );
 
+  const erpOsJourneysOk = await cdp.evaluate(
+    sessionId,
+    `${runtimePrelude}
+      await clickNav('Students');
+      await waitForCondition(() => document.body.textContent?.includes('EY-2627-001'), 'Seeded Student EY-2627-001');
+      findButton('Courses & Batches').click();
+      await waitForCondition(() => document.body.textContent?.includes('NEET 2027 2-Year Classroom'), 'Class Batch Card');
+      await clickNav('Academics');
+      await waitForCondition(() => document.body.textContent?.includes('Class Attendance Roster'), 'Attendance Roster');
+      findButton('Mark All Present').click();
+      findButton('timetable').click();
+      await waitForCondition(() => document.body.textContent?.includes('Weekly Schedule (Conflict-Checked)'), 'Timetable Grid');
+      findButton('Exams & Reports').click();
+      await waitForCondition(() => document.body.textContent?.includes('Minor Test 04 (PCB)'), 'Published Exam Term');
+      await clickNav('Operations');
+      await waitForCondition(() => document.body.textContent?.includes('Leave Requests & Substitution Queue'), 'Operations Leave Tab');
+      findButton('Library Loans').click();
+      await waitForCondition(() => document.body.textContent?.includes('Concepts of Physics Vol 1'), 'Library Catalogue');
+      findButton('Transport Routes').click();
+      await waitForCondition(() => document.body.textContent?.includes('Bus Routes & Seat Capacity'), 'Transport Routes');
+      await clickNav('Family portal');
+      const sidSelect = document.getElementById('parent-student-select');
+      const sidOpt = Array.from(sidSelect.options).find((o) => o.textContent?.includes('Siddharth Rao'));
+      if (!sidOpt) throw new Error('Siddharth Rao missing in Family portal selector');
+      setControlValue(sidSelect, sidOpt.value);
+      await wait(40);
+      findButton('Academics & reports').click();
+      await waitForCondition(
+        () =>
+          document.body.textContent?.includes('Attendance Summary') &&
+          document.body.textContent?.includes('Minor Test 04 (JEE Physics)') &&
+          document.body.textContent?.includes('Academic Calendar & Holidays'),
+        'Family portal child academics, report card & calendar',
+      );
+
+      // M2 OS checks: Session switcher, Bulk Promote modal, Calendar Holiday warning, Finance Trial Balance, Payroll run & Teacher isolation
+      const sessSelect = document.querySelector('select[aria-label="Active academic session"]');
+      if (!sessSelect) throw new Error('Academic session switcher missing from top bar');
+      setControlValue(sessSelect, '2027-28');
+      await waitForCondition(() => document.body.textContent?.includes('Session 2027-28') || document.querySelector('select[aria-label="Active academic session"]')?.value === '2027-28', 'Session switched to 2027-28');
+      setControlValue(sessSelect, '2026-27');
+      await wait(40);
+
+      await clickNav('Students');
+      const firstStuCheck = await waitForCondition(() => document.querySelector('table tbody input[type="checkbox"]'), 'Student row bulk-select checkbox');
+      firstStuCheck.click();
+      const promoBtn = await waitForCondition(() => findButton('Promote Selected'), 'Promote Selected button');
+      promoBtn.click();
+      const promoDlg = await waitForCondition(() => document.querySelector('[role="dialog"][aria-label="Bulk Promote Cohort"]'), 'Bulk Promote Cohort modal');
+      findButton('Cancel', promoDlg).click();
+      await waitForCondition(() => !document.querySelector('[role="dialog"][aria-label="Bulk Promote Cohort"]'), 'Close Bulk Promote modal');
+
+      await clickNav('Academics');
+      findButton('Calendar').click();
+      await waitForCondition(() => document.body.textContent?.includes('Academic Calendar & Holidays'), 'Calendar & Holidays section');
+      const calTitle = await waitForCondition(() => document.querySelector('input[placeholder="Event or Holiday title"]'), 'Calendar form title');
+      setControlValue(calTitle, 'Chhatrapati Shivaji Maharaj Jayanti Holiday');
+      await wait(30);
+      findButton('Save Calendar Event').click();
+      await waitForCondition(() => document.body.textContent?.includes('Chhatrapati Shivaji Maharaj Jayanti Holiday'), 'New holiday in calendar');
+      findButton('attendance').click();
+      await waitForCondition(() => document.body.textContent?.includes('Academic Holiday'), 'Attendance holiday notice banner');
+
+      await clickNav('Operations');
+      findButton('Finance & Accounting').click();
+      await waitForCondition(() => document.body.textContent?.includes('Balanced Double-Entry (Dr = Cr)'), 'Balanced Double-Entry KPI');
+      setControlValue(document.querySelector('input[placeholder="Amount INR"]'), '4500');
+      setControlValue(document.querySelector('input[placeholder="Vendor / Payee"]'), 'MSEB Power Utility');
+      await wait(30);
+      findButton('Save Expense Voucher').click();
+      await waitForCondition(() => document.body.textContent?.includes('MSEB Power Utility') && document.body.textContent?.includes('Balanced Double-Entry (Dr = Cr)'), 'Saved expense voucher with balanced trial balance');
+
+      findButton('HR & Payroll').click();
+      await waitForCondition(() => document.body.textContent?.includes('Staff Compensation Profiles'), 'Payroll confidentiality & profiles');
+      setControlValue(document.querySelector('input[aria-label="Payroll run month"]'), '2026-12');
+      await wait(30);
+      findButton('Generate Draft Run').click();
+      await waitForCondition(() => document.body.textContent?.includes('2026-12'), 'Generated 2026-12 payroll draft run');
+      const lockPayBtn = findButton('Lock Payroll');
+      if (lockPayBtn) {
+        lockPayBtn.click();
+        await waitForCondition(() => findButton('Record Payout'), 'Payroll transitioned drafted -> locked');
+      }
+
+      // Switch perspective to Teacher in Demo mode -> Payroll & Finance sub-tabs MUST vanish & Home shows Teacher academics
+      const roleSelect = document.getElementById('role-switcher');
+      if (roleSelect && roleSelect.tagName === 'SELECT') {
+        setControlValue(roleSelect, 'Teacher');
+        await wait(60);
+        if (document.body.textContent?.includes('Finance & Accounting') || document.body.textContent?.includes('HR & Payroll')) {
+          throw new Error('Teacher role perspective must not show Finance & Accounting or HR & Payroll');
+        }
+        await clickNav('Today');
+        await waitForCondition(() => document.body.textContent?.includes("Today's academics"), 'Teacher Today dashboard academics card');
+        setControlValue(document.getElementById('role-switcher'), 'Owner');
+        await wait(60);
+      }
+
+      // Public Enquiry Link Flow from Admissions -> Open Form -> Submit Lead cleanly
+      await clickNav('Admissions');
+      const enqLinkBtn = await waitForCondition(() => findButton('Enquiry Link'), 'Enquiry Link button in Admissions');
+      enqLinkBtn.click();
+      const openFormBtn = await waitForCondition(() => findButton('Open Form'), 'Open Form button');
+      openFormBtn.click();
+      await waitForCondition(() => document.getElementById('pub-stu-name'), 'Public Admission Form page');
+      setControlValue(document.getElementById('pub-stu-name'), 'Tanvi Kulkarni');
+      setControlValue(document.getElementById('pub-guard-name'), 'Suhas Kulkarni');
+      setControlValue(document.getElementById('pub-phone'), '+91 98200 77889');
+      await wait(40);
+      findButton('Request Admission Call').click();
+      await waitForCondition(() => document.body.textContent?.includes('Enquiry Submitted'), 'Public enquiry confirmation');
+      findButton('EduYield Home').click();
+      await waitForCondition(() => document.body.textContent?.includes('Admissions'), 'Return to EduYield Home');
+
+      // Interactive Product Tour step-through (Admissions -> Fees -> Daily work)
+      const tour = document.querySelector('.motion-tour');
+      if (!tour) throw new Error('Landing page interactive product tour missing');
+      const tourAside = Array.from(tour.querySelectorAll('aside button'));
+      tourAside.find((b) => b.textContent?.includes('Admissions'))?.click();
+      await wait(60);
+      findButton('Log first contact', tour)?.click();
+      await waitForCondition(() => tour.textContent?.includes('First contact recorded'), 'Tour Admissions step 1');
+      tourAside.find((b) => b.textContent?.includes('Fees'))?.click();
+      await wait(60);
+      findButton('Record sample ₹2,000', tour)?.click();
+      await waitForCondition(() => tour.textContent?.includes('₹10,000 outstanding'), 'Tour Fees step 1');
+      tourAside.find((b) => b.textContent?.includes('Daily work'))?.click();
+      await wait(60);
+      findButton('Review sample task', tour)?.click();
+      await waitForCondition(() => tour.textContent?.includes('Contact reviewed'), 'Tour Daily work step 1');
+      return true;
+    `,
+  );
+
   const interactiveOutcome = {
     overviewResetOk,
     admissionsLifecycleAndDupCheckOk,
@@ -993,6 +1183,7 @@ try {
     inlineCsvThreeBadRowsRepairedOk,
     xlsxUploadImportOk,
     parentPortalAndResolveOk,
+    erpOsJourneysOk,
   };
 
   for (const evt of cdp.events) {
@@ -1014,6 +1205,7 @@ try {
   assert.equal(interactiveOutcome.inlineCsvThreeBadRowsRepairedOk, true);
   assert.equal(interactiveOutcome.xlsxUploadImportOk, true);
   assert.equal(interactiveOutcome.parentPortalAndResolveOk, true);
+  assert.equal(interactiveOutcome.erpOsJourneysOk, true);
 
   console.log(
     JSON.stringify({
@@ -1033,5 +1225,10 @@ try {
   cdp?.close();
   await stopChild(browserProc);
   await stopChild(serverProc);
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  await new Promise((r) => setTimeout(r, 250));
+  try {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  } catch {
+    // Ignore transient Windows Chrome profile handle lock on temp dir cleanup
+  }
 }

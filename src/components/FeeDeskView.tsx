@@ -1,3 +1,4 @@
+import { RecordWorkbench } from './RecordWorkbench';
 import { indiaDate, indiaHour } from '../utils/pilotSafety';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -78,6 +79,7 @@ interface FeeDeskViewProps {
     reference: string,
     approvedBy: string,
   ) => Promise<boolean>;
+  onDownloadReceiptPdf?: (receiptId: string, reference: string) => Promise<void>;
   parentRequests?: ParentSupportRequest[];
   onResolveParentRequest?: (requestId: string, resolutionNote: string) => Promise<boolean>;
   onSaveInstallmentPlan?: (accountId: string, count: number, startDate: string) => Promise<boolean>;
@@ -103,6 +105,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   onUpdateReconciliation,
   onSelectAccount,
   onRecordRefund,
+  onDownloadReceiptPdf,
   parentRequests = [],
   onResolveParentRequest,
   onSaveInstallmentPlan,
@@ -114,6 +117,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'All' | 'Overdue' | 'Promise' | 'Mismatch' | 'Hold'>('All');
   const [branchFilter, setBranchFilter] = useState<string>('All');
   const [search, setSearch] = useState('');
+  const [ledgerView,setLedgerView]=useState<'workbench'|'table'>('workbench');
 
   // Refund & Guardian Request Resolution State
   const [refundTarget, setRefundTarget] = useState<FeeAccountRecord | null>(null);
@@ -465,6 +469,8 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
         </div>
       </div>
 
+      <div className="atlas-fee-summary"><div><span>Recorded payments</span><strong>{formatINR(metrics.totalCollected)}</strong><small>Ledger entries, not gateway settlement</small></div><div><span>Outstanding balance</span><strong>{formatINR(metrics.totalOutstanding)}</strong><small>{metrics.overdueAccounts} overdue accounts</small></div><div><span>Collection ratio</span><strong>{metrics.collectionEfficiency}%</strong><div className="atlas-fee-track"><i style={{width:`${Math.max(0,Math.min(100,metrics.collectionEfficiency))}%`}}/></div></div></div>
+      <details className="atlas-guard"><summary>Outreach safety · {metrics.sensitiveHoldCount} protected accounts</summary>
       {/* Playbook Guard Notice */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg px-4 py-2.5 text-xs text-slate-600">
         <div className="flex flex-wrap items-center gap-2">
@@ -480,7 +486,9 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
         </span>
       </div>
 
+      </details>
       {/* Clickable Ageing Buckets Strip */}
+      <details className="atlas-guard" open={bucketFilter!=='All' ? true : undefined}><summary>Filter by age of outstanding balance {bucketFilter!=='All' ? `· ${bucketFilter}` : ''}</summary>
       <div className="ey-ageing-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <button
           type="button"
@@ -530,6 +538,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
         })}
       </div>
 
+      </details>
       {/* Status Filter + Search */}
       <div className="ey-filter-toolbar flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div
@@ -634,8 +643,8 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
       )}
 
       <div className="ey-results-bar" aria-live="polite"><span><strong>{filteredAccounts.length}</strong> of {accounts.length} accounts</span><button type="button" onClick={() => { setBucketFilter('All'); setStatusFilter('All'); setBranchFilter('All'); setSearch(''); }}>Reset filters</button></div>
-      {/* Fee Ledger Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <nav className="nx-switch" aria-label="Fee account view"><button aria-pressed={ledgerView==='workbench'} onClick={()=>setLedgerView('workbench')}>Account workspace</button><button aria-pressed={ledgerView==='table'} onClick={()=>setLedgerView('table')}>Full ledger</button></nav>
+      {ledgerView==='workbench'?<RecordWorkbench records={[...filteredAccounts].sort((a,b)=>Number(b.reconciliationStatus==='Mismatch')-Number(a.reconciliationStatus==='Mismatch')||b.daysOverdue-a.daysOverdue)} caption="Fee accounts" summary={a=>({sub:a.classBatch,status:a.holdSensitive?'Principal hold':`${formatINR(computeFeeDue(a))} due`})} detail={a=><><div className="nx-record-head"><span className="nx-kicker">FEE ACCOUNT</span><h2>{a.studentName}</h2><p>{a.classBatch} · {a.termLabel}</p><span className="nx-record-badge">{a.holdSensitive?'Principal hold':a.reconciliationStatus}</span></div><div className="nx-account-total"><small>Outstanding balance</small><strong>{formatINR(computeFeeDue(a))}</strong><span>Due {a.dueDate} · {a.daysOverdue} days overdue</span></div><div className="nx-record-facts"><div><small>Recorded payments</small><b>{formatINR(a.paidAmount)}</b></div><div><small>Concessions</small><b>{formatINR(a.concessionAmount)}</b></div><div><small>Guardian</small><b>{a.guardianName}</b></div><div><small>Payment mode</small><b>{a.paymentMode}</b></div><div><small>Promise status</small><b>{a.promiseStatus}</b></div><div><small>Reconciliation</small><b>{a.reconciliationStatus}</b></div></div><div className="nx-record-actions"><h3>Manage account</h3><p>{a.holdSensitive?'Sensitive case: standard reminder actions are paused.':'Record only independently confirmed payment information.'}</p><div>{computeFeeDue(a)>0&&<button className="nx-solid" onClick={()=>openPaymentModal(a)}>Record payment</button>}{computeFeeDue(a)>0&&<button className="nx-outline" disabled={a.holdSensitive} onClick={()=>openPromiseModal(a)}>Log payment promise</button>}<button className="nx-outline" onClick={()=>openReconcileModal(a)}>Reconcile</button><button className="nx-outline" onClick={()=>onSelectAccount(a)}>Open timeline</button></div><details className="nx-more-actions"><summary>More account actions</summary><div>{computeFeeDue(a)>0&&<><button className="nx-outline" onClick={()=>openConcessionModal(a)}>Concession</button><button className="nx-outline" onClick={()=>{setQrError(null);setInitiatedIntentInfo(null);setQrTarget(a);}}>Payment integration</button></>}{onRecordRefund&&a.paidAmount>0&&<button className="nx-outline" onClick={()=>openRefundModal(a)}>Refund</button>}<button className="nx-outline" onClick={()=>{if(a.holdSensitive){void onToggleHold(a.id,false,'');}else{setHoldTarget(a);setHoldReasonInput('');setHoldError(null);}}}>{a.holdSensitive?'Release hold':'Set principal hold'}</button></div></details></div></>}/>:<div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="ey-data-table w-full text-left border-collapse">
             <thead>
@@ -853,6 +862,8 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
           </table>
         </div>
       </div>
+
+      }
 
       {/* Record Payment Modal */}
       {paymentTarget && (
@@ -1248,7 +1259,7 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                           Ref: {p.reference} · Mode: {p.mode} · Source: {p.source}
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                         <div className="text-right">
                           <div className="font-mono-num font-semibold text-emerald-700">{formatINR(p.amount)}</div>
                           <div className="text-[11px] text-slate-400">
@@ -1272,6 +1283,35 @@ export const FeeDeskView: React.FC<FeeDeskViewProps> = ({
                           <Download className="w-3 h-3" />
                           Voucher
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const safeText = formatReceiptText(p, acc, instituteName)
+                              .replace(/&/g, '&amp;')
+                              .replace(/</g, '&lt;')
+                              .replace(/>/g, '&gt;');
+                            const w = window.open('', '_blank', 'width=640,height=720');
+                            if (w) {
+                              w.document.write(`<pre style="font-family:monospace;padding:24px;line-height:1.5">${safeText}</pre>`);
+                              w.document.close();
+                              w.focus();
+                              w.print();
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium border border-slate-200 rounded hover:bg-slate-50"
+                        >
+                          <Receipt className="w-3 h-3" />
+                          Print
+                        </button>
+                        {onDownloadReceiptPdf && (
+                          <button
+                            type="button"
+                            onClick={() => void onDownloadReceiptPdf(p.id, p.reference)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-[#c8fb73] text-[#1e2220] border border-[#1e2220] rounded"
+                          >
+                            PDF
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

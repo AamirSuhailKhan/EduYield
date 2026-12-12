@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { RecordWorkbench } from './RecordWorkbench';
 import {
   Plus,
   Search,
@@ -14,6 +15,7 @@ import {
   LayoutGrid,
   List,
   Users,
+  ExternalLink,
 } from 'lucide-react';
 import {
   buildLeadsCsv,
@@ -33,6 +35,7 @@ interface AdmissionsDeskViewProps {
   defaultFeeValue: number;
   branches?: Array<{ id: string; name: string }>;
   leads: LeadRecord[];
+  onOpenPublicEnquiry?: (instituteId: string) => void;
   onAddLead: (
     lead: Omit<LeadRecord, 'id' | 'createdAt'>,
     options?: { allowDuplicate?: boolean; duplicateReason?: string },
@@ -47,6 +50,7 @@ interface AdmissionsDeskViewProps {
   onSelectLead: (lead: LeadRecord) => void;
   onTriggerReactivation: (count: number) => void;
   onConvertToFeeAccount?: (lead: LeadRecord) => void;
+  onEnrollLeadToStudent?: (lead: LeadRecord) => Promise<boolean>;
   onBulkAssign?: (leadIds: string[], assigneeName: string) => Promise<boolean>;
   getLastError?: () => string | null;
 }
@@ -90,11 +94,13 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   defaultFeeValue,
   branches = [],
   leads,
+  onOpenPublicEnquiry,
   onAddLead,
   onAdvanceLeadStage,
   onSelectLead,
   onTriggerReactivation,
   onConvertToFeeAccount,
+  onEnrollLeadToStudent,
   onBulkAssign,
   getLastError,
 }) => {
@@ -102,7 +108,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   const [branchFilter, setBranchFilter] = useState<string>('All');
   const [sourceFilter, setSourceFilter] = useState<string>('All');
   const [breachedOnly, setBreachedOnly] = useState(false);
-  const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'kanban' | 'workbench'>('workbench');
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [bulkAssignee, setBulkAssignee] = useState('');
   const [search, setSearch] = useState('');
@@ -121,6 +127,8 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
   const [lostReason, setLostReason] = useState(LOST_REASONS[0]);
   const [closeNote, setCloseNote] = useState('');
   const [closeError, setCloseError] = useState<string | null>(null);
+
+  const [publicLinkNotice, setPublicLinkNotice] = useState<string | null>(null);
 
   // Add Lead form state
   const [studentName, setStudentName] = useState('');
@@ -354,6 +362,20 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={() => {
+              const url = `${window.location.origin}/enquire/${encodeURIComponent(instituteId)}`;
+              if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(url).catch(() => undefined);
+              }
+              setPublicLinkNotice(url);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ExternalLink className="w-4 h-4" />
+            Enquiry Link
+          </button>
+          <button
+            type="button"
             onClick={handleExportCsv}
             disabled={filteredLeads.length === 0}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
@@ -389,23 +411,32 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
         </div>
       </div>
 
-      <div className="ey-mini-stats">
-        {[
-          { label: 'Total enquiries', value: leads.length },
-          { label: 'New leads', value: leads.filter((l) => l.stage === 'New').length },
-          {
-            label: 'Demos booked/done',
-            value: leads.filter((l) => l.stage === 'Demo Booked' || l.stage === 'Demo Attended').length,
-          },
-          { label: 'Admitted', value: leads.filter((l) => l.stage === 'Admitted').length },
-        ].map((m, i) => (
-          <div key={m.label}>
-            <span className={`ey-mini-dot dot-${i}`} />
-            <span>{m.label}</span>
-            <strong>{m.value}</strong>
+      <nav className="atlas-work-views" aria-label="Admissions quick views">
+        {([{label:'All enquiries',stage:'All',urgent:false,count:leads.length},{label:'New enquiries',stage:'New',urgent:false,count:leads.filter(l=>l.stage==='New').length},{label:'Needs first contact',stage:'New',urgent:true,count:breachedCount},{label:'Demo booked',stage:'Demo Booked',urgent:false,count:leads.filter(l=>l.stage==='Demo Booked').length},{label:'Admitted',stage:'Admitted',urgent:false,count:leads.filter(l=>l.stage==='Admitted').length}] as const).map(v=><button type="button" key={v.label} aria-pressed={stageFilter===v.stage && breachedOnly===v.urgent && sourceFilter==='All' && branchFilter==='All' && !search} onClick={()=>{setStageFilter(v.stage);setBreachedOnly(v.urgent);setSourceFilter('All');setBranchFilter('All');setSearch('');}}><span>{v.label}</span><strong>{v.count}</strong></button>)}
+      </nav>
+
+      {publicLinkNotice && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 bg-[#f6f7f1] border border-[#1e2220] rounded-lg px-4 py-2.5 text-xs text-[#1e2220]">
+          <span>
+            <strong>Public Admission Form Copied:</strong>{' '}
+            <code className="font-mono-num underline">{publicLinkNotice}</code>
+          </span>
+          <div className="flex items-center gap-2">
+            {onOpenPublicEnquiry && (
+              <button
+                type="button"
+                onClick={() => onOpenPublicEnquiry(instituteId)}
+                className="px-2.5 py-1 rounded border border-[#1e2220] bg-[#c8fb73] font-semibold"
+              >
+                Open Form
+              </button>
+            )}
+            <button type="button" onClick={() => setPublicLinkNotice(null)} className="underline">
+              Dismiss
+            </button>
           </div>
-        ))}
-      </div>
+        </div>
+      )}
 
       {breachedCount > 0 && (
         <div className="flex items-center justify-between gap-4 bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-800">
@@ -417,10 +448,10 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => setStageFilter('New')}
+            onClick={() => {setStageFilter('New');setBreachedOnly(true);setBranchFilter('All');setSourceFilter('All');setSearch('');}}
             className="text-xs font-semibold text-red-900 underline whitespace-nowrap"
           >
-            Show New Leads
+            Review overdue first contacts
           </button>
         </div>
       )}
@@ -459,7 +490,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
       {/* View Toggle, Source Attribution & Bulk Assign */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-4 py-3">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg mr-2">
+          <div className="inline-flex flex-wrap items-center p-0.5 bg-slate-100 rounded-lg mr-2"><button type="button" className="nx-view-toggle" aria-pressed={viewMode==='workbench'} onClick={()=>setViewMode('workbench')}>Work inbox</button>
             <button
               type="button"
               onClick={() => setViewMode('table')}
@@ -493,7 +524,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                 : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
             }`}
           >
-            &gt;5m SLA Breached
+            Overdue first contact
           </button>
           <button
             type="button"
@@ -505,7 +536,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                 : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
             }`}
           >
-            Duplicate Phones ({duplicateGroups.length})
+            Duplicate records ({duplicateGroups.length})
           </button>
           {branches.length > 0 && (
             <select
@@ -600,7 +631,7 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
 
       <div className="ey-results-bar" aria-live="polite"><span><strong>{filteredLeads.length}</strong> of {leads.length} enquiries</span><button type="button" onClick={() => { setStageFilter('All'); setBranchFilter('All'); setSourceFilter('All'); setBreachedOnly(false); setSearch(''); }}>Reset filters</button></div>
       {/* Kanban Board View */}
-      {viewMode === 'kanban' ? (
+      {viewMode === 'workbench' ? <RecordWorkbench records={[...filteredLeads].sort((a,b)=>Number(evaluateLeadSla(b).status==='Breached')-Number(evaluateLeadSla(a).status==='Breached'))} caption="Enquiry inbox" summary={l=>({sub:l.courseInterest,status:evaluateLeadSla(l).status==='Breached'?'First contact overdue':l.stage})} detail={l=><><div className="nx-record-head"><span className="nx-kicker">ENQUIRY RECORD</span><h2>{l.studentName}</h2><p>{l.courseInterest} · {l.source}</p><span className="nx-record-badge">{l.stage}</span></div><div className="nx-record-facts"><div><small>Guardian</small><b>{l.guardianName}</b></div><div><small>Contact</small><b>{l.phone}</b></div><div><small>Assigned to</small><b>{l.assignedTo}</b></div><div><small>Expected tuition</small><b>{formatINR(l.feeValue)}</b></div><div><small>Language</small><b>{l.preferredLanguage}</b></div><div><small>Response target</small><b>{evaluateLeadSla(l).label}</b></div></div><div className="nx-record-note"><small>LATEST NOTE</small><p>{l.lastNote||'No note recorded.'}</p>{l.demoSlot&&<p>Scheduled: {l.demoSlot}</p>}</div><div className="nx-record-actions"><h3>Next step</h3><p>Record the outcome only after it actually happens.</p><div>{l.stage==='New'&&<button className="nx-solid" onClick={()=>void onAdvanceLeadStage(l.id,'Contacted','Operator reported first contact.')}>Log first contact</button>}{(l.stage==='Contacted'||l.stage==='Nurture')&&<button className="nx-solid" onClick={()=>{setDemoTarget(l);setDemoSlotInput(l.demoSlot||'');setDemoNote('');setDemoError(null);}}>Schedule visit</button>}{l.stage==='Demo Booked'&&<button className="nx-solid" onClick={()=>void onAdvanceLeadStage(l.id,'Demo Attended','Demo attendance confirmed.')}>Confirm attendance</button>}{l.stage==='Demo Attended'&&<button className="nx-solid" onClick={()=>void onAdvanceLeadStage(l.id,'Fee Discussion','Moved to fee discussion.')}>Start fee discussion</button>}{['Demo Booked','Demo Attended','Fee Discussion'].includes(l.stage)&&<button className="nx-outline" onClick={()=>void onAdvanceLeadStage(l.id,'Admitted','Admission confirmed.')}>Confirm admission</button>}{['Fee Discussion','Admitted'].includes(l.stage)&&onEnrollLeadToStudent&&<button className="nx-solid" onClick={()=>void onEnrollLeadToStudent(l)}>Enroll student</button>}{l.stage==='Admitted'&&onConvertToFeeAccount&&<button className="nx-outline" onClick={()=>onConvertToFeeAccount(l)}>Create fee account</button>}<button className="nx-outline" onClick={()=>onSelectLead(l)}>Open timeline</button>{!['Admitted','Lost'].includes(l.stage)&&<button className="nx-outline" onClick={()=>{setCloseTarget(l);setCloseStage('Lost');setLostReason(LOST_REASONS[0]);setCloseNote('');setCloseError(null);}}>Close or nurture</button>}</div></div></>}/> : viewMode === 'kanban' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           {STAGE_FILTERS.filter((s): s is LeadStage => s !== 'All').map((stageCol) => {
             const items = filteredLeads.filter((l) => l.stage === stageCol);
@@ -881,6 +912,15 @@ export const AdmissionsDeskView: React.FC<AdmissionsDeskViewProps> = ({
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Admit
+                            </button>
+                          )}
+                          {['Fee Discussion', 'Admitted'].includes(lead.stage) && onEnrollLeadToStudent && (
+                            <button
+                              type="button"
+                              onClick={() => void onEnrollLeadToStudent(lead)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#1e2220] bg-[#c8fb73] border border-[#1e2220] rounded-md transition-colors"
+                            >
+                              Enroll Student
                             </button>
                           )}
                           {lead.stage === 'Admitted' && onConvertToFeeAccount && (

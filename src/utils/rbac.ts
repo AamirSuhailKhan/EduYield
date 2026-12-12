@@ -9,6 +9,7 @@ export type PlatformOrTenantRole =
   | 'Admission Counsellor'
   | 'Finance Manager'
   | 'Accountant'
+  | 'Teacher'
   | 'Institution Staff'
   | 'Read-only Auditor'
   | 'Parent';
@@ -29,6 +30,21 @@ export type Permission =
   | 'fees:concession_approve'
   | 'fees:refund_approve'
   | 'fees:export'
+  | 'students:view'
+  | 'students:write'
+  | 'students:promote'
+  | 'academics:view'
+  | 'academics:write'
+  | 'attendance:mark'
+  | 'exams:marks_entry'
+  | 'exams:publish'
+  | 'operations:view'
+  | 'operations:write'
+  | 'accounting:view'
+  | 'accounting:write'
+  | 'accounting:lock'
+  | 'payroll:view'
+  | 'payroll:manage'
   | 'hold:enable'
   | 'hold:release'
   | 'tasks:work'
@@ -56,6 +72,9 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:manage',
     'staff:invite',
     'staff:revoke',
+    'students:view',
+    'academics:view',
+    'operations:view',
     'support:manage',
     'platform:admin',
     'audit:view',
@@ -67,6 +86,9 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'leads:approve',
     'fees:view',
     'fees:write',
+    'students:view',
+    'academics:view',
+    'operations:view',
     'hold:enable',
     'tasks:work',
     'workflows:run',
@@ -79,6 +101,7 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'leads:write',
     'leads:approve',
     'fees:view',
+    'students:view',
     'hold:enable',
     'tasks:work',
     'audit:view',
@@ -87,6 +110,9 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:view',
     'leads:view',
     'fees:view',
+    'students:view',
+    'academics:view',
+    'operations:view',
     'tasks:work',
     'audit:view',
   ]),
@@ -106,6 +132,22 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'fees:concession_approve',
     'fees:refund_approve',
     'fees:export',
+    'students:view',
+    'students:write',
+    'students:promote',
+    'academics:view',
+    'academics:write',
+    'attendance:mark',
+    'exams:marks_entry',
+    'exams:publish',
+    'operations:view',
+    'operations:view',
+    'operations:write',
+    'accounting:view',
+    'accounting:write',
+    'accounting:lock',
+    'payroll:view',
+    'payroll:manage',
     'hold:enable',
     'hold:release',
     'tasks:work',
@@ -128,6 +170,22 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'fees:concession_approve',
     'fees:refund_approve',
     'fees:export',
+    'students:view',
+    'students:write',
+    'students:promote',
+    'academics:view',
+    'academics:write',
+    'attendance:mark',
+    'exams:marks_entry',
+    'exams:publish',
+    'operations:view',
+    'operations:view',
+    'operations:write',
+    'accounting:view',
+    'accounting:write',
+    'accounting:lock',
+    'payroll:view',
+    'payroll:manage',
     'hold:enable',
     'hold:release',
     'tasks:work',
@@ -144,6 +202,17 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'fees:view',
     'fees:write',
     'fees:export',
+    'students:view',
+    'students:write',
+    'students:promote',
+    'academics:view',
+    'academics:write',
+    'attendance:mark',
+    'exams:marks_entry',
+    'exams:publish',
+    'operations:view',
+    'operations:write',
+    'accounting:view',
     'hold:enable',
     'hold:release',
     'tasks:work',
@@ -153,6 +222,9 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'tenant:view',
     'leads:view',
     'leads:write',
+    'students:view',
+    'students:write',
+    'academics:view',
     'tasks:work',
     'audit:view',
   ]),
@@ -165,6 +237,13 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'fees:concession_approve',
     'fees:refund_approve',
     'fees:export',
+    'students:view',
+    'operations:view',
+    'accounting:view',
+    'accounting:write',
+    'accounting:lock',
+    'payroll:view',
+    'payroll:manage',
     'hold:enable',
     'tasks:work',
     'support:manage',
@@ -177,9 +256,26 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'fees:write',
     'fees:reconcile',
     'fees:export',
+    'students:view',
+    'operations:view',
+    'accounting:view',
+    'accounting:write',
+    'payroll:view',
+    'payroll:manage',
     'hold:enable',
     'support:manage',
     'audit:view',
+  ]),
+  Teacher: new Set([
+    'tenant:view',
+    'students:view',
+    'academics:view',
+    'academics:write',
+    'attendance:mark',
+    'exams:marks_entry',
+    'operations:view',
+    'operations:write',
+    'tasks:work',
   ]),
   'Institution Staff': new Set([
     'tenant:view',
@@ -187,12 +283,21 @@ const ROLE_PERMISSIONS: Record<PlatformOrTenantRole, ReadonlySet<Permission>> = 
     'leads:write',
     'leads:approve',
     'fees:view',
+    'students:view',
+    'academics:view',
+    'operations:view',
+    'operations:write',
   ]),
   'Read-only Auditor': new Set([
     'tenant:view',
     'leads:view',
     'fees:view',
     'fees:export',
+    'students:view',
+    'academics:view',
+    'operations:view',
+    'accounting:view',
+    'payroll:view',
     'audit:view',
   ]),
   Parent: new Set([

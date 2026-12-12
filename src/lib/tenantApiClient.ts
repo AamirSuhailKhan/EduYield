@@ -49,6 +49,37 @@ import type {
 } from '../utils/tenantEngine';
 import type { B2bCreditNote, B2bInvoiceDraft, TdsSectionCode } from '../utils/b2bBillingEngine';
 import type { TelemetryConfigSummary } from '../utils/telemetry';
+import type {
+  AttendanceStatus,
+  DayOfWeek,
+  ErpAttendanceSessionRecord,
+  ErpClassBatchRecord,
+  ErpExamMarkRecord,
+  ErpExamTermRecord,
+  ErpHomeworkRecord,
+  ErpLibraryBookRecord,
+  ErpLibraryLoanRecord,
+  ErpStaffLeaveRecord,
+  ErpStudentRecord,
+  ErpStudentStatus,
+  ErpSubstitutionRecord,
+  ErpTimetableSlotRecord,
+  ErpTransportAllocationRecord,
+  ErpTransportRouteRecord,
+  InstituteModuleEntitlements,
+  StudentAttendanceSummary,
+} from '../utils/erpEngine';
+import type {
+  AcademicEventType,
+  ErpAcademicEventRecord,
+  ErpAccountingPeriodLockRecord,
+  ErpExpenseRecord,
+  ErpPayrollProfileRecord,
+  ErpPayrollRunRecord,
+  ExpenseCategory,
+  ExpensePaymentMode,
+  TrialBalanceReport,
+} from '../utils/accountingPayrollEngine';
 
 export class ApiRequestError extends Error {
   status: number;
@@ -160,6 +191,7 @@ export interface ServerWorkspaceResponse {
   institute: Institute;
   accountStatus?: InstituteLifecycleStatus;
   membership: TenantMembership;
+  moduleEntitlements?: InstituteModuleEntitlements;
   branches: ServerBranchEntry[];
   sessions: Array<{
     id: string;
@@ -176,6 +208,25 @@ export interface ServerWorkspaceResponse {
   payments: ServerPaymentReceipt[];
   parentRequests?: ParentSupportRequest[];
   refunds?: RefundRecord[];
+  classesBatches?: ErpClassBatchRecord[];
+  erpStudents?: ErpStudentRecord[];
+  attendanceSessions?: ErpAttendanceSessionRecord[];
+  timetableSlots?: ErpTimetableSlotRecord[];
+  substitutions?: ErpSubstitutionRecord[];
+  homeworkAssignments?: ErpHomeworkRecord[];
+  examTerms?: ErpExamTermRecord[];
+  examMarks?: ErpExamMarkRecord[];
+  staffLeaves?: ErpStaffLeaveRecord[];
+  libraryBooks?: ErpLibraryBookRecord[];
+  libraryLoans?: ErpLibraryLoanRecord[];
+  transportRoutes?: ErpTransportRouteRecord[];
+  transportAllocations?: ErpTransportAllocationRecord[];
+  academicEvents?: ErpAcademicEventRecord[];
+  expenses?: ErpExpenseRecord[];
+  accountingPeriodLocks?: ErpAccountingPeriodLockRecord[];
+  trialBalance?: TrialBalanceReport | null;
+  payrollProfiles?: ErpPayrollProfileRecord[];
+  payrollRuns?: ErpPayrollRunRecord[];
 }
 
 export const tenantApi = {
@@ -234,6 +285,11 @@ export const tenantApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  activateSession: (instituteId: string, sessionId: string) =>
+    authedJson<{ session: AcademicSessionRecord; sessions: AcademicSessionRecord[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/sessions/${encodeURIComponent(sessionId)}/activate`,
+      { method: 'PATCH' },
+    ),
   listConsents: (instituteId: string) =>
     authedJson<{ consents: ServerConsentEntry[] }>(`/api/tenants/${encodeURIComponent(instituteId)}/consent`),
   upsertConsent: (
@@ -460,6 +516,10 @@ export const tenantApi = {
       `/api/tenants/${encodeURIComponent(instituteId)}/parent/requests/${encodeURIComponent(requestId)}`,
       { method: 'PATCH', body: JSON.stringify({ resolutionNote }) },
     ),
+  getInstallmentSchedule: (instituteId: string, accountId: string) =>
+    authedJson<{ plan: PersistedInstallmentPlan | null; items: FeeInstallmentPlanItem[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/fee-accounts/${encodeURIComponent(accountId)}/installments`,
+    ),
   listWorkflowRules: (instituteId: string) =>
     authedJson<{ rules: WorkflowRuleDefinition[] }>(
       `/api/tenants/${encodeURIComponent(instituteId)}/workflow-rules`,
@@ -542,6 +602,21 @@ export const tenantApi = {
       requests: ParentSupportRequest[];
       preferences: ConsentRecord | null;
       installments: { plan: PersistedInstallmentPlan | null; items: FeeInstallmentPlanItem[] } | null;
+      academics?: {
+        students: ErpStudentRecord[];
+        attendanceByStudent: Record<string, StudentAttendanceSummary>;
+        timetableSlots: ErpTimetableSlotRecord[];
+        homework: ErpHomeworkRecord[];
+        academicEvents?: ErpAcademicEventRecord[];
+        publishedReports: Array<{
+          studentId: string;
+          studentName: string;
+          admissionNo: string;
+          classBatchName: string;
+          term: ErpExamTermRecord;
+          mark: ErpExamMarkRecord;
+        }>;
+      };
     }>(`/api/tenants/${encodeURIComponent(instituteId)}/parent/summary?studentId=${encodeURIComponent(studentId)}`),
   updateParentPreferences: (
     instituteId: string,
@@ -778,5 +853,348 @@ export const tenantApi = {
     authedJson<{ gate: LaunchBlockerRecord; auditEntry: LaunchGateAuditEntry }>(
       `/api/admin/launch-gates/${encodeURIComponent(blockerId)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
+    ),
+  updateInstituteSettings: (
+    instituteId: string,
+    payload: {
+      segment?: Institute['segment'];
+      deskMode?: Institute['deskMode'];
+      entitlements?: Partial<InstituteModuleEntitlements>;
+    },
+  ) =>
+    authedJson<{ institute: Institute; entitlements: InstituteModuleEntitlements }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/settings`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  createClassBatch: (
+    instituteId: string,
+    payload: {
+      branchId?: string;
+      sessionLabel?: string;
+      mode?: 'School' | 'Coaching';
+      name: string;
+      code?: string;
+      capacity: number;
+      annualFeeInr: number;
+      homeroomTeacher?: string;
+    },
+  ) =>
+    authedJson<{ classBatch: ErpClassBatchRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/classes-batches`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  createStudent: (
+    instituteId: string,
+    payload: {
+      branchId?: string;
+      classBatchId?: string;
+      classBatchName?: string;
+      sessionLabel?: string;
+      studentName: string;
+      guardianName: string;
+      guardianPhone: string;
+      guardianEmail?: string;
+      rollNo?: string;
+    },
+  ) =>
+    authedJson<{ student: ErpStudentRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/students`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  enrollLeadIntoStudent: (
+    instituteId: string,
+    leadId: string,
+    payload: { classBatchId?: string; createFeeAccount?: boolean; totalFeeInr?: number } = {},
+  ) =>
+    authedJson<{
+      student: ErpStudentRecord;
+      lead: LeadRecord;
+      feeAccount?: FeeAccountRecord;
+      alreadyEnrolled: boolean;
+    }>(`/api/tenants/${encodeURIComponent(instituteId)}/leads/${encodeURIComponent(leadId)}/enroll`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateStudentStatus: (
+    instituteId: string,
+    studentId: string,
+    payload: { status: ErpStudentStatus; classBatchId?: string; sessionLabel?: string; reason?: string },
+  ) =>
+    authedJson<{ student: ErpStudentRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/students/${encodeURIComponent(studentId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  bulkPromoteStudents: (
+    instituteId: string,
+    payload: { studentIds: string[]; targetClassBatchId: string; targetSessionLabel: string; reason?: string },
+  ) =>
+    authedJson<{ promotedCount: number; skippedCount: number; students: ErpStudentRecord[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/students/bulk-promote`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  listAcademicEvents: (instituteId: string, sessionLabel?: string) =>
+    authedJson<{ events: ErpAcademicEventRecord[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/academics/calendar${sessionLabel ? `?sessionLabel=${encodeURIComponent(sessionLabel)}` : ''}`,
+    ),
+  createAcademicEvent: (
+    instituteId: string,
+    payload: {
+      sessionLabel: string;
+      title: string;
+      eventType: AcademicEventType;
+      eventDate: string;
+      endDate?: string;
+      affectsAttendance?: boolean;
+      description?: string;
+    },
+  ) =>
+    authedJson<{ event: ErpAcademicEventRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/academics/calendar`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  saveAttendanceSession: (
+    instituteId: string,
+    payload: {
+      classBatchId: string;
+      schoolDate: string;
+      status: 'draft' | 'submitted';
+      entries: Array<{ studentId: string; status: AttendanceStatus; note?: string }>;
+      correctionReason?: string;
+    },
+  ) =>
+    authedJson<{ session: ErpAttendanceSessionRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/attendance`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+    ),
+  createTimetableSlot: (
+    instituteId: string,
+    payload: {
+      classBatchId: string;
+      dayOfWeek: DayOfWeek;
+      periodNo: number;
+      startTime: string;
+      endTime: string;
+      subjectName: string;
+      teacherName: string;
+      room?: string;
+    },
+  ) =>
+    authedJson<{ slot: ErpTimetableSlotRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/timetable`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  assignSubstitution: (
+    instituteId: string,
+    payload: { slotId: string; substituteDate: string; substituteTeacher: string; reason: string },
+  ) =>
+    authedJson<{ substitution: ErpSubstitutionRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/substitutions`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  createHomework: (
+    instituteId: string,
+    payload: { classBatchId: string; subjectName: string; title: string; description: string; dueDate: string },
+  ) =>
+    authedJson<{ homework: ErpHomeworkRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/homework`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  createExamTerm: (
+    instituteId: string,
+    payload: {
+      classBatchId: string;
+      title: string;
+      subjectName: string;
+      examDate: string;
+      maxMarks: number;
+      passMarks: number;
+    },
+  ) =>
+    authedJson<{ exam: ErpExamTermRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/exams`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  saveExamMarks: (
+    instituteId: string,
+    examTermId: string,
+    entries: Array<{ studentId: string; marksObtained: number | null; isAbsent: boolean; remarks?: string }>,
+  ) =>
+    authedJson<{ marks: ErpExamMarkRecord[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/exams/${encodeURIComponent(examTermId)}/marks`,
+      { method: 'PUT', body: JSON.stringify({ entries }) },
+    ),
+  publishExamResults: (instituteId: string, examTermId: string) =>
+    authedJson<{ exam: ErpExamTermRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/exams/${encodeURIComponent(examTermId)}/publish`,
+      { method: 'POST' },
+    ),
+  downloadReportCardPdf: async (instituteId: string, studentId: string, examTermId: string): Promise<Blob> => {
+    if (!auth.currentUser) {
+      throw new Error('Sign in with a verified Firebase account to download report cards.');
+    }
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch(
+      `/api/tenants/${encodeURIComponent(instituteId)}/students/${encodeURIComponent(studentId)}/report-cards/${encodeURIComponent(examTermId)}/pdf`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new ApiRequestError(data.error || `Report card download failed (${res.status}).`, res.status);
+    }
+    return res.blob();
+  },
+  createStaffLeave: (
+    instituteId: string,
+    payload: {
+      staffName: string;
+      staffEmail?: string;
+      leaveType: ErpStaffLeaveRecord['leaveType'];
+      startDate: string;
+      endDate: string;
+      reason: string;
+    },
+  ) =>
+    authedJson<{ leave: ErpStaffLeaveRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/leaves`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  decideStaffLeave: (instituteId: string, leaveId: string, status: 'approved' | 'rejected') =>
+    authedJson<{ leave: ErpStaffLeaveRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/leaves/${encodeURIComponent(leaveId)}`,
+      { method: 'PATCH', body: JSON.stringify({ status }) },
+    ),
+  createLibraryBook: (
+    instituteId: string,
+    payload: { isbn: string; title: string; author: string; category: string; totalCopies: number },
+  ) =>
+    authedJson<{ book: ErpLibraryBookRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/library/books`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  issueLibraryBook: (
+    instituteId: string,
+    payload: { bookId: string; studentId: string; dueDate: string },
+  ) =>
+    authedJson<{ book: ErpLibraryBookRecord; loan: ErpLibraryLoanRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/library/loans`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  returnLibraryBook: (instituteId: string, loanId: string) =>
+    authedJson<{ book: ErpLibraryBookRecord; loan: ErpLibraryLoanRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/library/loans/${encodeURIComponent(loanId)}/return`,
+      { method: 'POST' },
+    ),
+  createTransportRoute: (
+    instituteId: string,
+    payload: {
+      routeCode: string;
+      routeName: string;
+      vehicleNo: string;
+      driverName: string;
+      driverPhone: string;
+      capacity: number;
+      monthlyFeeInr: number;
+    },
+  ) =>
+    authedJson<{ route: ErpTransportRouteRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/transport/routes`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  allocateTransportStudent: (
+    instituteId: string,
+    payload: { routeId: string; studentId: string; stopName: string },
+  ) =>
+    authedJson<{ allocation: ErpTransportAllocationRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/transport/allocations`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  endTransportAllocation: (instituteId: string, allocationId: string) =>
+    authedJson<{ allocation: ErpTransportAllocationRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/operations/transport/allocations/${encodeURIComponent(allocationId)}/end`,
+      { method: 'POST' },
+    ),
+  getAccountingOverview: (instituteId: string, sessionLabel?: string) =>
+    authedJson<{
+      trialBalance: TrialBalanceReport;
+      expenses: ErpExpenseRecord[];
+      periodLocks: ErpAccountingPeriodLockRecord[];
+    }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/accounting/overview${sessionLabel ? `?sessionLabel=${encodeURIComponent(sessionLabel)}` : ''}`,
+    ),
+  createExpense: (
+    instituteId: string,
+    payload: {
+      sessionLabel: string;
+      expenseDate: string;
+      category: ExpenseCategory;
+      vendorName: string;
+      description?: string;
+      amountInr: number;
+      paymentMode: ExpensePaymentMode;
+      autoPost?: boolean;
+    },
+  ) =>
+    authedJson<{ expense: ErpExpenseRecord; trialBalance: TrialBalanceReport }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/accounting/expenses`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  decideExpense: (
+    instituteId: string,
+    expenseId: string,
+    status: 'approved' | 'posted' | 'rejected',
+  ) =>
+    authedJson<{ expense: ErpExpenseRecord; trialBalance: TrialBalanceReport }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/accounting/expenses/${encodeURIComponent(expenseId)}`,
+      { method: 'PATCH', body: JSON.stringify({ status }) },
+    ),
+  lockAccountingPeriod: (instituteId: string, payload: { periodKey: string; note?: string }) =>
+    authedJson<{ lock: ErpAccountingPeriodLockRecord; periodLocks: ErpAccountingPeriodLockRecord[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/accounting/period-locks`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  getPayrollOverview: (instituteId: string) =>
+    authedJson<{ profiles: ErpPayrollProfileRecord[]; runs: ErpPayrollRunRecord[] }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/payroll`,
+    ),
+  upsertPayrollProfile: (
+    instituteId: string,
+    payload: {
+      staffName: string;
+      staffEmail: string;
+      designation: string;
+      department?: string;
+      bankAccountMasked?: string;
+      panMasked?: string;
+      basicInr: number;
+      hraInr?: number;
+      allowancesInr?: number;
+      pfDeductionInr?: number;
+      ptDeductionInr?: number;
+      tdsDeductionInr?: number;
+    },
+  ) =>
+    authedJson<{ profile: ErpPayrollProfileRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/payroll/profiles`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  generatePayrollRun: (
+    instituteId: string,
+    payload: { monthKey: string; sessionLabel: string; unpaidLeaveDaysByEmail?: Record<string, number>; note?: string },
+  ) =>
+    authedJson<{ run: ErpPayrollRunRecord }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/payroll/runs`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  transitionPayrollRunStatus: (
+    instituteId: string,
+    runId: string,
+    nextStatus: 'locked' | 'paid_recorded',
+  ) =>
+    authedJson<{ run: ErpPayrollRunRecord; trialBalance: TrialBalanceReport }>(
+      `/api/tenants/${encodeURIComponent(instituteId)}/payroll/runs/${encodeURIComponent(runId)}/status`,
+      { method: 'POST', body: JSON.stringify({ nextStatus }) },
     ),
 };
